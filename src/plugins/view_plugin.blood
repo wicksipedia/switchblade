@@ -17,21 +17,24 @@ priv fn plugin_list_viewport(ps: PluginState) -> ListViewport {
         .Grid(gv) => {
             let cols = plugin_grid_cols(gv.columns)
             let rows = (ps.flat_grid.len() + cols - 1) / cols
-            ListViewport.standard_ex(PLUGIN_LIST_TOP, rows, ListViewportOptions { row_h: PLUGIN_GRID_ROW_H })
+            let images = !ps.flat_grid.is_empty() && ps.flat_grid[0].icon.starts_with("image:")
+            let row_h = if images { plugin_grid_tile_width(cols) + PLUGIN_GRID_GAP } else { PLUGIN_GRID_ROW_H }
+            ListViewport.standard_ex(PLUGIN_LIST_TOP, rows, ListViewportOptions { row_h })
         }
         _ => ListViewport.standard(PLUGIN_LIST_TOP, 0)
     }
 }
 
-priv fn plugin_grid_tile_rect(cols: u64, idx: u64, scroll_y: f32) -> ui.Rect {
-    let col = idx % cols
-    let row = idx / cols
-    let avail_w = PANEL_W - SPINE_X * 2.0
-    let gaps = (cols - 1).to_f32() * PLUGIN_GRID_GAP
-    let tile_w = (avail_w - gaps) / cols.to_f32()
-    let x = SPINE_X + col.to_f32() * (tile_w + PLUGIN_GRID_GAP)
-    let y = PLUGIN_LIST_TOP + row.to_f32() * PLUGIN_GRID_ROW_H - scroll_y
-    ui.Rect { x, y, w: tile_w, h: PLUGIN_GRID_ROW_H - PLUGIN_GRID_GAP }
+@budget(max_heap_allocs: 0)
+priv fn plugin_grid_tile_width(cols: u64) -> f32 {
+    (PANEL_W - SPINE_X * 2.0 - (cols - 1).to_f32() * PLUGIN_GRID_GAP) / cols.to_f32()
+}
+
+priv fn plugin_grid_tile_rect(vp: ListViewport, cols: u64, idx: u64, scroll_y: f32) -> ui.Rect {
+    let tile_w = plugin_grid_tile_width(cols)
+    let x = SPINE_X + (idx % cols).to_f32() * (tile_w + PLUGIN_GRID_GAP)
+    let y = vp.row_y(scroll_y, idx / cols)
+    ui.Rect { x, y, w: tile_w, h: vp.row_h - PLUGIN_GRID_GAP }
 }
 
 priv fn plugin_form_bottom_limit() -> f32 {
@@ -86,8 +89,9 @@ priv fn hit_test_plugin_row(ps: PluginState, scroll_y: f32, x: f32, y: f32) -> O
         .Grid(gv) => {
             if y < PLUGIN_LIST_TOP || y > LIST_BOTTOM { return .None }
             let cols = plugin_grid_cols(gv.columns)
+            let vp = plugin_list_viewport(ps)
             for i: u64 in 0..ps.flat_grid.len() {
-                let r = plugin_grid_tile_rect(cols, i, scroll_y)
+                let r = plugin_grid_tile_rect(vp, cols, i, scroll_y)
                 if r.bottom() < PLUGIN_LIST_TOP || r.y > LIST_BOTTOM { continue }
                 if hit_test_rect(r, 0.0, x, y) { return .Some(i) }
             }
@@ -251,13 +255,24 @@ priv fn plugin_render_grid(
         let vp = plugin_list_viewport(ps)
         let grid_clip = vp.ink_clip(vs, scroll_y, PANEL_W)
         for i: u64 in 0..cnt {
-            let r = plugin_grid_tile_rect(cols, i, scroll_y)
+            let r = plugin_grid_tile_rect(vp, cols, i, scroll_y)
             if r.bottom() < grid_clip.y || r.y > grid_clip.bottom() { continue }
             let is_sel = i == selected
             let fill = view_glass_themed(vs.th, if is_sel { GlassTone.AccentFill } else { GlassTone.Card })
             let rim = view_glass_themed(vs.th, if is_sel { GlassTone.AccentRim } else { GlassTone.ControlRim })
             view_box(mut vs, r, grid_clip, RADIUS_PILL, RULE_W, fill, rim)
             let it = ps.flat_grid[i]
+            if it.icon.starts_with("image:") {
+                let path = plugin_image_path(ps, parse_u64(it.icon[6..]) ?? 0)
+                if !path.is_empty() {
+                    let kind = if is_sel && std.os.macos() { ICON_GIF_PLAYING } else { ICON_GIF_THUMB }
+                    view_emit_icon(mut vs, r.inset(4.0), grid_clip, path, kind, 0, RADIUS_INNER, IconTint.Native)
+                } else {
+                    let placeholder = r.inset_xy((r.w - 28.0) * 0.5, (r.h - 28.0) * 0.5)
+                    view_emit_ext_icon(mut vs, placeholder, grid_clip, "", "photo", ps.tint, ExtIconOptions { selected: is_sel })
+                }
+                continue
+            }
             let icon_r = ui.Rect { x: r.x + (r.w - 28.0) * 0.5, y: r.y + 10.0, w: 28.0, h: 28.0 }
             view_emit_ext_icon(mut vs, icon_r, grid_clip, "", plugin_pick_symbol(it.icon, ps.symbol), plugin_pick_tint(it.tint, ps.tint), ExtIconOptions { selected: is_sel })
             if it.title.len() > 0 {
@@ -401,6 +416,9 @@ priv fn render_plugin_view(
             }
             .Grid(gv) => {
                 plugin_render_grid(mut vs, ps, gv, query, query_w_pt, selected, scroll_y, sopts, full_clip)
+                if plugin_grid_secondary(ps, selected) is .Some((_, _, label)) {
+                    hints.push(FooterHint { label, keys: ["⌘", "↵"] })
+                }
                 if gv.can_go_back { hints.push(FooterHint { label: "Back", keys: ["⎋"] }) }
                 if plugin_primary_action(ps, selected) is .Some((_, _, act_title)) {
                     hints.push(FooterHint { label: act_title, keys: ["↵"], primary: true })
@@ -480,8 +498,9 @@ priv fn ui_emit_plugin(st: LauncherState, vs: LauncherViewState, crisp_vp: ui.Re
         }
         .Grid(gv) => {
             let cols = plugin_grid_cols(gv.columns)
+            let vp = plugin_list_viewport(ps)
             for i: u64 in 0..ps.flat_grid.len() {
-                let r = plugin_grid_tile_rect(cols, i, st.scroll_y)
+                let r = plugin_grid_tile_rect(vp, cols, i, st.scroll_y)
                 if r.bottom() <= PLUGIN_LIST_TOP || r.y >= LIST_BOTTOM { continue }
                 let it = ps.flat_grid[i]
                 let lbl = if hide { REDACTED_CLIP } else { it.title.clone() }

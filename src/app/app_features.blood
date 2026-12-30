@@ -368,7 +368,8 @@ priv fn app_animating_image(st: LauncherState) -> bool {
     if st.mode is ViewMode.Clipboard && clip_selected_item_idx(st) is .Some(i) {
         return i < st.clipboard.items.len() && st.clipboard.items[i].image_path.ends_with(".gif")
     }
-    false
+    st.mode is ViewMode.Plugin && st.selected < st.live.plugin.flat_grid.len()
+        && st.live.plugin.flat_grid[st.selected].icon.starts_with("image:")
 }
 
 @budget(max_heap_allocs: 0)

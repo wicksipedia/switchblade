@@ -62,6 +62,7 @@ pub struct OutboundHttp {
     pub url: str
     pub headers: Vec<plugin.Header>
     pub body: Vec<u8>
+    pub image: bool = false
     pub stream: bool
     pub timeout_ms: u32
 }

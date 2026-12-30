@@ -67,6 +67,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if sock.len() > 0 && (reuse_host || host_ctl_start_at(host, sock)) {
             early_ctl_sock = sock.clone()
             early_ctl_started = true
+            if !offscreen && !reuse_host { plugin_remove_stale_images(home, sock) }
             app_log(mut boot_logs, "switchblade: control socket = $sock")
         } else if options.headless_daemon {
             app_log(mut boot_logs, "switchblade: failed to bind control socket $sock")
