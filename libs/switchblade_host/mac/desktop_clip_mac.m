@@ -231,7 +231,13 @@ uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *pat
     if (!d || d->headless) return 0;
     uint64_t ok = gui2_sys_write_pasteboard_image(path, path_len);
     if (ok) {
-        @autoreleasepool { d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount; }
+        @autoreleasepool {
+            // The watcher records a new plugin copy once. Recopying a history item must not add it again.
+            NSString *file = g2_ns_from_utf8(path, path_len);
+            if (![file.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:@"plugin-images"]) {
+                d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount;
+            }
+        }
     }
     return ok;
 }
@@ -297,7 +303,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
             return 0;
         }
         if (!str || str.length == 0) {
-            bool has_image = [pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil;
+            bool has_image = [pb availableTypeFromArray:@[@"com.compuserve.gif", NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil;
             cc_after = pb.changeCount;
             if (cc_after != cc) {
                 g_pb_defer_img_cc = cc_after;

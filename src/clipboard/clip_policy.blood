@@ -457,13 +457,13 @@ priv fn clip_referenced_paths(items: Vec<ClipEntry>) -> Map<str, bool> {
     live
 }
 
-/// True when every non-empty TSV row decoded cleanly, so sweeping unreferenced PNGs cannot erase skipped clips.
+/// True when every non-empty TSV row decoded cleanly, so sweeping unreferenced images cannot erase skipped clips.
 @budget(max_heap_allocs: 0)
 priv fn clip_sweep_allowed(h: ClipboardHistory) -> bool {
     h.skipped_rows == 0
 }
 
-/// Removes cached PNG files in clip-images and link-previews that no remaining clip references.
+/// Removes cached images in clip-images and link-previews that no remaining clip references.
 priv fn app_clip_cache_sweep(st: LauncherState) needs { Store, std.sys.Fs } {
     if st.home.len() == 0 || !clip_sweep_allowed(st.clipboard) { return () }
     let live = clip_referenced_paths(st.clipboard.items)
@@ -471,7 +471,7 @@ priv fn app_clip_cache_sweep(st: LauncherState) needs { Store, std.sys.Fs } {
     for dir in dirs {
         if dir.len() == 0 { continue }
         for e in (std.sys.Fs.list(dir) ?? []) {
-            if std.text.ends_with(e.name, ".png") {
+            if std.text.ends_with(e.name, ".png") || std.text.ends_with(e.name, ".gif") {
                 let full = "$dir/${e.name}"
                 if !live.contains_str(full) && preview_unlink_ok(full, dir) {
                     host_unlink_file(full)

@@ -312,6 +312,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_THUMB_CARD", code: switchblade_host.THUMB_CARD.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_PREVIEW", code: switchblade_host.THUMB_PREVIEW.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_CONTACT", code: switchblade_host.THUMB_CONTACT.to_i32() },
+            AbiCode { name: "SWITCHBLADE_THUMB_GIF", code: switchblade_host.THUMB_GIF.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_QUIT", code: switchblade_host.APP_OP_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_FORCE_QUIT", code: switchblade_host.APP_OP_FORCE_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_RESTART", code: switchblade_host.APP_OP_RESTART.to_i32() },

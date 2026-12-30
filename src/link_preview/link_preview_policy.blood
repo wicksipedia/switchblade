@@ -220,12 +220,13 @@ priv fn preview_policy(url: str) -> PreviewPolicy {
     PreviewPolicy.Fetchable
 }
 
-/// Prefix-confined unlink guard for cached link preview thumbnails.
+/// Only cached thumbnails and clipboard images can be removed from their respective directories.
 priv fn preview_unlink_ok(path: str, cache_dir: str) -> bool {
     if path.len() == 0 || cache_dir.len() == 0 { return false }
     if std.text.contains(path, "..") { return false }
     let prefix = if std.text.ends_with(cache_dir, "/") { cache_dir.clone() } else { "$cache_dir/" }
-    std.text.starts_with(path, prefix) && std.text.ends_with(path, ".png")
+    let clipboard_gif = std.text.ends_with(prefix, "/clip-images/") && std.text.ends_with(path, ".gif")
+    std.text.starts_with(path, prefix) && (std.text.ends_with(path, ".png") || clipboard_gif)
 }
 
 

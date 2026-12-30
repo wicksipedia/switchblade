@@ -752,3 +752,23 @@ test "macOS paste-back checks Secure Event Input, tags TransientType, and restor
         }
     }
 }
+
+test "Clipboard History animates the selected GIF after reload and preserves its aspect ratio" {
+    provide { TextMeasure.Proportional } {
+        let h = clip_test_history()
+        assert ClipboardHistory.record_image(mut h, "/fixture/portrait.gif", 300, 600, 100)
+        let saved = ClipboardHistory.decode_tsv(ClipboardHistory.encode_tsv(h))
+        let vs = LauncherViewState.new()
+        let full = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
+        vm_emit_clip_preview_pane(mut vs, saved.items[0], true, 200, full)
+        let playing: u64 = 0
+        for ic in vs.icons {
+            if ic.kind == ICON_GIF_PLAYING {
+                let rect = std.simd.f32x4.to_array(ic.rect)
+                assert rect[2] > 0.0 && (rect[2] * 2.0 - rect[3]).abs() < 1.0
+                playing = playing + 1
+            }
+        }
+        assert playing == 1
+    }
+}

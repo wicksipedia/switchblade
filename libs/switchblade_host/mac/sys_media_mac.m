@@ -170,10 +170,10 @@ uint64_t gui2_sys_pick_color(void *ctx, Gui2ColorPickCb cb, bool headless) {
 
 // Inspects image header metadata via ImageIO without decoding pixel buffers, rejecting corrupt or
 // decompression-bomb images (> 8192 px on either side or > 33,554,432 total pixels).
-static bool sys_probe_safe_image_dims(NSData *data, NSInteger *out_w, NSInteger *out_h, bool *out_is_png) {
+static bool sys_probe_safe_image_dims(NSData *data, NSInteger *out_w, NSInteger *out_h, NSString **out_type) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
-    if (out_is_png) *out_is_png = false;
+    if (out_type) *out_type = nil;
     if (!data || data.length == 0 || data.length > CLIP_IMG_MAX_COMPRESSED_BYTES) return false;
 
     NSDictionary *opts = @{ (__bridge NSString *)kCGImageSourceShouldCache: @NO };
@@ -183,9 +183,7 @@ static bool sys_probe_safe_image_dims(NSData *data, NSInteger *out_w, NSInteger 
         CFRelease(src);
         return false;
     }
-    CFStringRef uti = CGImageSourceGetType(src);
-    bool is_png = (uti != NULL &&
-                   CFStringCompare(uti, (__bridge CFStringRef)UTTypePNG.identifier, 0) == kCFCompareEqualTo);
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(src);
     CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
     CFRelease(src);
     if (!props) return false;
@@ -206,7 +204,7 @@ static bool sys_probe_safe_image_dims(NSData *data, NSInteger *out_w, NSInteger 
     }
     if (out_w) *out_w = (NSInteger)w;
     if (out_h) *out_h = (NSInteger)h;
-    if (out_is_png) *out_is_png = is_png;
+    if (out_type) *out_type = type;
     return true;
 }
 
@@ -279,21 +277,17 @@ uint64_t gui2_sys_save_pasteboard_image(
     uint64_t out_cap
 ) {
     if (!pb || !dir || dir_len == 0 || !out_buf || out_cap == 0) return 0;
-    NSData *png_data = [pb dataForType:NSPasteboardTypePNG];
-    NSData *tiff_data = png_data ? nil : [pb dataForType:NSPasteboardTypeTIFF];
-    if (!png_data && !tiff_data) return 0;
-
     NSInteger pw = 0;
     NSInteger ph = 0;
-    bool is_png = false;
-    if (png_data) {
-        if (!sys_probe_safe_image_dims(png_data, &pw, &ph, &is_png)) return 0;
-        if (!is_png) png_data = sys_encode_first_frame_png(png_data, &pw, &ph);
-    } else if (tiff_data) {
-        if (!sys_probe_safe_image_dims(tiff_data, &pw, &ph, &is_png)) return 0;
-        png_data = sys_encode_first_frame_png(tiff_data, &pw, &ph);
+    NSString *type = nil;
+    NSData *image = [pb dataForType:UTTypeGIF.identifier];
+    bool gif = sys_probe_safe_image_dims(image, &pw, &ph, &type) && [type isEqualToString:UTTypeGIF.identifier];
+    if (!gif) {
+        image = [pb dataForType:NSPasteboardTypePNG] ?: [pb dataForType:NSPasteboardTypeTIFF];
+        if (!sys_probe_safe_image_dims(image, &pw, &ph, &type)) return 0;
+        if (![type isEqualToString:UTTypePNG.identifier]) image = sys_encode_first_frame_png(image, &pw, &ph);
     }
-    if (!png_data || png_data.length == 0 || png_data.length > CLIP_IMG_MAX_COMPRESSED_BYTES) return 0;
+    if (!image.length || image.length > CLIP_IMG_MAX_COMPRESSED_BYTES) return 0;
     if (pw <= 0 || ph <= 0) return 0;
 
     NSString *dir_str = g2_ns_from_utf8(dir, dir_len);
@@ -302,10 +296,10 @@ uint64_t gui2_sys_save_pasteboard_image(
     // Content-addressed name: copying the same image again maps to the same file, so the history
     // dedupes it and moves it to the top instead of storing another copy.
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(png_data.bytes, (CC_LONG)png_data.length, digest);
+    CC_SHA256(image.bytes, (CC_LONG)image.length, digest);
     char hex[17];
     for (int i = 0; i < 8; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
-    NSString *full = [dir_str stringByAppendingPathComponent:[NSString stringWithFormat:@"clip-%s.png", hex]];
+    NSString *full = [dir_str stringByAppendingPathComponent:[NSString stringWithFormat:@"clip-%s.%@", hex, gif ? @"gif" : @"png"]];
     const char *full_fs = full.fileSystemRepresentation;
     if (!full_fs) return 0;
     NSString *resp = [NSString stringWithFormat:@"%@\t%ld\t%ld", full, (long)pw, (long)ph];
@@ -314,7 +308,7 @@ uint64_t gui2_sys_save_pasteboard_image(
     struct stat st;
     if (!(lstat(full_fs, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)) {
         if (!switchblade_mac_write_private_file((const uint8_t *)full_fs, strlen(full_fs),
-                                                (const uint8_t *)png_data.bytes, png_data.length)) {
+                                                (const uint8_t *)image.bytes, image.length)) {
             return 0;
         }
     }
@@ -327,12 +321,17 @@ uint64_t gui2_sys_write_pasteboard_image(const uint8_t *path, uint64_t path_len)
     @autoreleasepool {
         NSString *pstr = g2_ns_from_utf8(path, path_len);
         if (!pstr) return 0;
-        NSData *png = [NSData dataWithContentsOfFile:pstr];
-        if (!sys_probe_safe_image_dims(png, NULL, NULL, NULL)) return 0;
-        NSImage *img = [[NSImage alloc] initWithData:png];
+        NSData *data = [NSData dataWithContentsOfFile:pstr];
+        NSString *type = nil;
+        if (!sys_probe_safe_image_dims(data, NULL, NULL, &type)) return 0;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if ([type isEqualToString:UTTypeGIF.identifier]) {
+            [pb clearContents];
+            return [pb setData:data forType:UTTypeGIF.identifier] ? 1 : 0;
+        }
+        NSImage *img = [[NSImage alloc] initWithData:data];
         [pb clearContents];
-        [pb setData:png forType:NSPasteboardTypePNG];
+        [pb setData:data forType:NSPasteboardTypePNG];
         if (img) {
             NSData *tiff = [img TIFFRepresentation];
             if (tiff) [pb setData:tiff forType:NSPasteboardTypeTIFF];

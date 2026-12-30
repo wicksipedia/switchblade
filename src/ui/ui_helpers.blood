@@ -262,6 +262,7 @@ priv const ICON_THUMB: u8 = 9
 priv const ICON_CONTACT: u8 = 11
 /// A GIF card thumbnail with a centered play glyph while its image is loading or unavailable.
 priv const ICON_GIF_THUMB: u8 = 12
+priv const ICON_GIF_PLAYING: u8 = 13
 priv const ICON_OVERLAY: u8 = 128
 
 /// Push one `ui.ImageInst` with explicit normalized `(u0, v0, u1, v1)` UVs and opacity `alpha`.
@@ -367,18 +368,25 @@ priv fn materialize_host_media(
             let cw = ((dims >> 32) & 0xffff_ffff).to_u32()
             let ch = (dims & 0xffff_ffff).to_u32()
             encode_camera_feed(mut fb, rect, clip, cw, ch, ic.weight != 0, ic.rgba[0].to_f32() / 255.0, ic.size_milli.to_f32() / 16.0)
-        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_GIF_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
+        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_GIF_THUMB || base == ICON_GIF_PLAYING || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
             let tv = text.view_of()
             let b0 = ic.byte_off.to_u64()
             let b1 = b0 + ic.byte_len.to_u64()
             let is_stage = base == ICON_IMAGE_FILE && (rect.w > 48.0 || rect.h > 48.0)
             let tkind = if base == ICON_FAVICON { switchblade_host.THUMB_FAVICON }
                 else if base == ICON_CONTACT { switchblade_host.THUMB_CONTACT }
+                else if base == ICON_GIF_PLAYING { switchblade_host.THUMB_GIF }
                 else if base == ICON_THUMB || base == ICON_GIF_THUMB { switchblade_host.THUMB_CARD }
                 else if is_stage { switchblade_host.THUMB_PREVIEW }
                 else { switchblade_host.THUMB_MINI }
             let resolved: u64 = if host != 0 && ic.byte_len > 0 && b1 <= tv.len() {
-                switchblade_host.DesktopHost.resolve_thumb(host, tkind, tv[b0..b1], (rect.w * 16.0).to_u64(), (rect.h * 16.0).to_u64(), ic.size_milli.to_u64())
+                let w = (rect.w * 16.0).to_u64()
+                let h = (rect.h * 16.0).to_u64()
+                let radius = ic.size_milli.to_u64()
+                let image = switchblade_host.DesktopHost.resolve_thumb(host, tkind, tv[b0..b1], w, h, radius)
+                if image == 0 && base == ICON_GIF_PLAYING {
+                    switchblade_host.DesktopHost.resolve_thumb(host, switchblade_host.THUMB_CARD, tv[b0..b1], w, h, radius)
+                } else { image }
             } else { 0 }
             if unpack_thumb_handle(resolved) is .Some((img_id, pw, ph)) {
                 let draw_r = if is_stage && pw > 0 && ph > 0 {
@@ -387,14 +395,14 @@ priv fn materialize_host_media(
                     let fh = std.num.max((ph.to_f32() * sc).floor(), 1.0)
                     ui.Rect { x: (rect.x + (rect.w - fw) * 0.5).floor(), y: (rect.y + (rect.h - fh) * 0.5).floor(), w: fw, h: fh }
                 } else { rect }
-                let img_a: f32 = if base == ICON_GIF_THUMB { 1.0 } else { alpha_f }
+                let img_a: f32 = if base == ICON_GIF_THUMB || base == ICON_GIF_PLAYING { 1.0 } else { alpha_f }
                 encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, img_a)
             } else if base == ICON_CONTACT {
                 let (off, len) = uh_push_lit(mut text, "person.crop.circle")
                 let glyph = rect.inset(if rect.w > 20.0 { 4.0 } else { 2.5 })
                 icons[w_ix] = ui.icon_run(glyph, clip, off, len, if rect.w > 20.0 { 12.0 } else { 9.2 }, ui.ICON_SYMBOL | ov, 2, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
                 w_ix = w_ix + 1
-            } else if base == ICON_GIF_THUMB {
+            } else if base == ICON_GIF_THUMB || base == ICON_GIF_PLAYING {
                 let (off, len) = uh_push_lit(mut text, "play.rectangle.on.rectangle")
                 let glyph = ui.Rect { x: rect.x + rect.w * 0.5 - 14.0, y: rect.y + rect.h * 0.5 - 14.0, w: 28.0, h: 28.0 }
                 icons[w_ix] = ui.icon_run(glyph, clip, off, len, 22.0, ui.ICON_SYMBOL | ov, 0, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)

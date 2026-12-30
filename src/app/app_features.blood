@@ -363,6 +363,14 @@ pub struct WaitActivity {
     pub has_toast: bool = false
 }
 
+priv fn app_animating_image(st: LauncherState) -> bool {
+    if !st.visible || !st.platform.is_macos() { return false }
+    if st.mode is ViewMode.Clipboard && clip_selected_item_idx(st) is .Some(i) {
+        return i < st.clipboard.items.len() && st.clipboard.items[i].image_path.ends_with(".gif")
+    }
+    false
+}
+
 @budget(max_heap_allocs: 0)
 priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, now_ns: u64) -> u64 {
     if (st.visible && st.panel.pending_summon_refresh) || app_file_scan_due(st) { return 1 }
@@ -378,6 +386,7 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
     }
     base = screenshots_wait_ms(st, base, now_ns)
     base = gif_anim_wait_ms(st, base, now_ns)
+    if app_animating_image(st) { base = std.num.min(base, 40) }
     let tr_due = st.live.translator.due_ns
     if tr_due > 0 && st.visible && st.mode is ViewMode.Translate && st.live.translator.marked.len() == 0 {
         base = if now_ns >= tr_due { 1 } else { std.num.min(base, (tr_due - now_ns + 999_999) / 1_000_000) }
