@@ -128,7 +128,15 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
     let pw = card_r.w
     if is_img {
         let dark_w: u8 = if vs.th.mode is Theme.Dark { 1 } else { 0 }
-        view_emit_icon(mut vs, card_r, full_clip, clip.image_path, ICON_IMAGE_FILE, dark_w, RADIUS_INNER, IconTint.Native)
+        if std.text.ends_with(clip.image_path, ".gif") && clip.img_w > 0 && clip.img_h > 0 {
+            let scale = std.num.min(1.0, std.num.min((pw - 20.0) / clip.img_w.to_f32(), (card_r.h - 20.0) / clip.img_h.to_f32()))
+            let w = std.num.max(1.0, (clip.img_w.to_f32() * scale).floor())
+            let h = std.num.max(1.0, (clip.img_h.to_f32() * scale).floor())
+            let fit = card_r.inset_xy((pw - w) * 0.5, (card_r.h - h) * 0.5)
+            view_emit_icon(mut vs, fit, full_clip, clip.image_path, ICON_GIF_PLAYING, dark_w, RADIUS_INNER, IconTint.Native)
+        } else {
+            view_emit_icon(mut vs, card_r, full_clip, clip.image_path, ICON_IMAGE_FILE, dark_w, RADIUS_INNER, IconTint.Native)
+        }
     } else {
         view_fill(mut vs, card_r, full_clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Card))
     }
