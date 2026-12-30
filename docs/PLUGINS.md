@@ -58,7 +58,7 @@ Included examples under `plugins/`:
 
 ## Display a GIF in a grid
 
-Only view commands can download images. Inline commands and widgets cannot use this feature. Send a `plugin.HttpRequest` with `sink: .Image` to a permitted HTTPS host. On success, `HttpDone` returns an empty body. Set the grid item’s icon to `"image:${id.raw}"` using that request ID. The selected tile animates on macOS. A grid item action with `shortcut: "⌘↵"` runs on Command-Return.
+Both `view` and `no-view` commands can download images. Inline commands and widgets cannot use this feature. Send a `plugin.HttpRequest` with `sink: .Image` to a permitted HTTPS host. On success, `HttpDone` returns an empty body. Set the grid item’s icon to `"image:${id.raw}"` using that request ID. The selected tile animates on macOS. A grid item action with `shortcut: "⌘↵"` runs on Command-Return.
 
 On macOS, request clipboard write permission and call `plugin.Clipboard.write(plugin.Clip { image: id.raw }, 0)` to copy the original GIF. Leave the text and HTML fields empty and keep `concealed` false. The paste action accepts text only. On Linux and Windows, offer a link instead because the clipboard cannot preserve the animation.
 

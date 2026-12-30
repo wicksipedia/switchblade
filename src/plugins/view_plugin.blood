@@ -32,6 +32,7 @@ priv fn plugin_list_viewport(ps: PluginState) -> ListViewport {
     }
 }
 
+@budget(max_heap_allocs: 0)
 priv fn plugin_grid_tile_width(cols: u64) -> f32 {
     (PANEL_W - SPINE_X * 2.0 - (cols - 1).to_f32() * PLUGIN_GRID_GAP) / cols.to_f32()
 }

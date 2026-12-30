@@ -24,7 +24,46 @@ priv fn plugin_image_directory(path: str) -> bool needs { std.sys.Fs } {
     meta.kind is std.sys.FileKind.Dir
 }
 
+priv fn plugin_image_scope(home: str, socket: str) -> str {
+    if socket.is_empty() || socket == ctl_default_socket_for_home(home) { return "" }
+    "${widget_key_hash(socket)}-"
+}
+
+priv fn plugin_image_number(s: str) -> bool {
+    let n = std.num.parse_u64(s) ?? return false
+    "$n" == s
+}
+
+priv fn plugin_image_stage(s: str) -> bool {
+    let parts = (try std.text.split_once(s, ".")).ok() ?? return false
+    if !plugin_image_number(parts.before) { return false }
+    if plugin_image_number(parts.after) { return true }
+    if parts.after.len() != 8 { return false }
+    for i: u64 in 0..8 {
+        let b = parts.after.byte(i)
+        if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+priv fn plugin_image_file_scope(name: str) -> Option<str> {
+    if !name.starts_with("image-") { return .None }
+    let base = (try std.text.split_once(name[6..name.len()], ".gif")).ok() ?? return .None
+    let tail = base.after
+    if !tail.is_empty() && (!tail.starts_with(".tmp.") || !plugin_image_stage(tail[5..tail.len()])) { return .None }
+    let ids = std.text.split(base.before, "-")
+    if ids.len() != 2 && ids.len() != 3 { return .None }
+    for id in ids {
+        if !plugin_image_number(id) { return .None }
+    }
+    if ids.len() == 2 { .Some("") } else { .Some("${ids[0]}-") }
+}
+
 priv fn plugin_remove_cached_images(home: str, slug: str) needs { Store, std.sys.Fs } {
+    plugin_sweep_images(home, slug, .None)
+}
+
+priv fn plugin_sweep_images(home: str, slug: str, scope: Option<str>) needs { Store, std.sys.Fs } {
     let root = host_cache_dir(home, "plugin-images")
     if !ext_slug_valid(slug) || !plugin_image_directory(root) { return () }
     let dir = "$root/$slug"
@@ -32,22 +71,20 @@ priv fn plugin_remove_cached_images(home: str, slug: str) needs { Store, std.sys
     let entries = (try std.sys.Fs.list(dir)).ok() ?? return ()
     for entry in entries {
         if !(entry.kind is std.sys.FileKind.File) { continue }
-        let name = entry.name
-        if !name.starts_with("image-") || !name.ends_with(".gif") { continue }
-        let ids = (try std.text.split_once(name[6..(name.len() - 4)], "-")).ok() ?? continue
-        let instance = std.num.parse_u64(ids.before) ?? continue
-        let request = std.num.parse_u64(ids.after) ?? continue
-        if name == "image-$instance-$request.gif" { Store.unlink("$dir/$name") }
+        let owner = plugin_image_file_scope(entry.name) ?? continue
+        if scope is .Some(target) && target != owner { continue }
+        Store.unlink("$dir/${entry.name}")
     }
 }
 
 priv fn plugin_remove_stale_images(home: str, socket: str) needs { Store, std.sys.Fs } {
-    if socket.is_empty() || socket != ctl_default_socket_for_home(home) { return () }
+    if socket.is_empty() { return () }
+    let scope: Option<str> = .Some(plugin_image_scope(home, socket))
     let root = host_cache_dir(home, "plugin-images")
     if !plugin_image_directory(root) { return () }
     let entries = (try std.sys.Fs.list(root)).ok() ?? return ()
     for entry in entries {
-        if entry.kind is std.sys.FileKind.Dir { plugin_remove_cached_images(home, entry.name) }
+        if entry.kind is std.sys.FileKind.Dir { plugin_sweep_images(home, entry.name, scope) }
     }
 }
 
@@ -86,7 +123,7 @@ priv fn plugin_gif_valid(data: [u8]) -> bool {
     false
 }
 
-priv fn plugin_image_response(mut ps: PluginState, home: str, raw: u64, ev: HttpEvent) -> plugin.Event needs { Store, std.sys.Fs } {
+priv fn plugin_image_response(mut ps: PluginState, home: str, socket: str, raw: u64, ev: HttpEvent) -> plugin.Event needs { Store, std.sys.Fs } {
     let id = plugin.ReqId { raw }
     if !(ev.kind is HttpEventKind.Response) || ev.status != 200 {
         return .HttpDone { id, result: .Err(plugin.Error { kind: .Network, detail: "Image download failed" }) }
@@ -98,7 +135,8 @@ priv fn plugin_image_response(mut ps: PluginState, home: str, raw: u64, ev: Http
         return .HttpDone { id, result: .Err(plugin.Error { kind: .Io, detail: "Image cache unavailable" }) }
     }
     let dir = host_cache_dir(home, "plugin-images/${ps.slug}")
-    let path = "$dir/image-${ps.instance_id}-$raw.gif"
+    let scope = plugin_image_scope(home, socket)
+    let path = "$dir/image-$scope${ps.instance_id}-$raw.gif"
     if !Store.write_private_bytes(path, ev.body.view_of()) {
         return .HttpDone { id, result: .Err(plugin.Error { kind: .Io, detail: "Couldn’t cache image" }) }
     }

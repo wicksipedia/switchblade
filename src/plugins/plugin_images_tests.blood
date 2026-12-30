@@ -16,7 +16,7 @@ test "plugin image IDs resolve only while the active instance owns the cached fi
         let home = resolve_store_home("/Users/demo", tmp)
         let ps = PluginState { slug: "example", instance_id: 9 }
         let ev = plugin_test_gif()
-        let result = plugin_image_response(mut ps, home, 1, ev)
+        let result = plugin_image_response(mut ps, home, "", 1, ev)
         assert result is .HttpDone { id, result: .Ok(resp) } && id.raw == 1 && resp.status == 200 && resp.body.len() == 0
         let first = plugin_image_path(ps, 1)
         assert first.starts_with("$tmp/cache/plugin-images/example/")
@@ -24,7 +24,7 @@ test "plugin image IDs resolve only while the active instance owns the cached fi
         if !std.os.windows() { assert (std.sys.Fs.stat(first)?.mode & 511u16) == 384u16 }
         assert plugin_image_path(PluginState {}, 1).is_empty()
         for i in 2..(PLUGIN_IMAGE_LIMIT + 2) {
-            let _ = plugin_image_response(mut ps, home, i, ev)
+            let _ = plugin_image_response(mut ps, home, "", i, ev)
         }
         assert ps.images.len() == PLUGIN_IMAGE_LIMIT && plugin_image_path(ps, 1).is_empty()
         assert !std.sys.Fs.exists(first)?
@@ -38,16 +38,16 @@ test "plugin images reject path traversal, HTTP errors, truncated files and malf
     provide { std.sys.Host, Store.None } {
         let ps = PluginState { slug: "../other", instance_id: 2 }
         let ev = plugin_test_gif()
-        assert plugin_image_response(mut ps, "/demo", 1, ev) is .HttpDone { result: .Err, .. }
+        assert plugin_image_response(mut ps, "/demo", "", 1, ev) is .HttpDone { result: .Err, .. }
         ps.slug = "demo"
         ev.status = 404
-        assert plugin_image_response(mut ps, "/demo", 2, ev) is .HttpDone { result: .Err, .. }
+        assert plugin_image_response(mut ps, "/demo", "", 2, ev) is .HttpDone { result: .Err, .. }
         ev.status = 200
         ev.rflags = HTTP_RFLAG_TRUNCATED
-        assert plugin_image_response(mut ps, "/demo", 3, ev) is .HttpDone { result: .Err, .. }
+        assert plugin_image_response(mut ps, "/demo", "", 3, ev) is .HttpDone { result: .Err, .. }
         ev.rflags = 0
         ev.body.push_byte(';')
-        assert plugin_image_response(mut ps, "/demo", 4, ev) is .HttpDone { result: .Err, .. }
+        assert plugin_image_response(mut ps, "/demo", "", 4, ev) is .HttpDone { result: .Err, .. }
         assert ps.images.len() == 0
     }
 }
@@ -121,11 +121,60 @@ test "image tiles are square and hit testing follows the scrolled grid" {
     let vp = plugin_list_viewport(ps)
     let width = (PANEL_W - 2.0 * SPINE_X - 3.0 * PLUGIN_GRID_GAP) / 4.0
     assert vp.row_h == width + PLUGIN_GRID_GAP
-    assert hit_test_plugin_row(ps, 0.0, SPINE_X + 10.0, PLUGIN_LIST_TOP + width - 5.0) == .Some(0u64)
+    assert hit_test_plugin_row(ps, 0.0, SPINE_X + 10.0, PLUGIN_LIST_TOP + width - 5.0) == .Some(0)
     let scroll = vp.reveal(0.0, 2)
     assert scroll > 0.0
-    assert hit_test_plugin_row(ps, scroll, SPINE_X + 10.0, vp.row_y(scroll, 2) + 20.0) == .Some(8u64)
+    assert hit_test_plugin_row(ps, scroll, SPINE_X + 10.0, vp.row_y(scroll, 2) + 20.0) == .Some(8)
     ps.view = .Grid(plugin.GridView { items: [plugin.GridItem { id: "a", icon: "star" }] })
     plugin_rebuild_flat(mut ps, "")
     assert plugin_list_viewport(ps).row_h == PLUGIN_GRID_ROW_H
+}
+
+test "switching from a scrolled image grid to a list resets position and shorter lists clamp scroll" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        let data = plugin.encode_view(plugin.list(items: [plugin.item("a", "One"), plugin.item("b", "Two")]))
+        let body: Vec<u8> = [0x41, 0x00, 0x41]
+        pt_push_sleb_i32(mut body, data.len().to_i32())
+        for b in [0x10u8, 0x00, 0x41, 0x00] { body.push(b) }
+        let wasm = pt_build_wasm([0x42, 0x01], body, data)
+        let meta = PluginLaunchMeta { slug: "grid", title: "Grid", version: "1.0.0", command: "run" }
+        app_plugin_spawn_bytes(mut st, mut vs, host, meta, wasm.view_of(), 1_000_000)
+        let tiles: Vec<plugin.GridItem> = []
+        for i in 0..12 { tiles.push(plugin.GridItem { id: "$i", icon: "image:$i" }) }
+        st.live.plugin.view = .Grid(plugin.GridView { columns: 4, items: tiles })
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        st.selected = 11
+        st.scroll_y = plugin_list_viewport(st.live.plugin).max_scroll()
+        assert st.scroll_y > 0.0
+        app_plugin_refresh_view(mut st, host, 2_000_000)
+        assert st.live.plugin.flat_items.len() == 2 && st.scroll_y == 0.0 && st.selected == 0
+        let rows: Vec<plugin.ListItem> = [plugin.item("b", "Two")]
+        for i in 0..20 { rows.push(plugin.item("$i", "Row")) }
+        st.live.plugin.view = plugin.list(items: rows)
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        st.scroll_y = plugin_list_viewport(st.live.plugin).max_scroll()
+        assert st.scroll_y > 0.0
+        app_plugin_refresh_view(mut st, host, 3_000_000)
+        assert st.selected == 1 && st.scroll_y == 0.0
+    }
+}
+
+test "horizontal selection in an oversized grid row keeps its vertical position" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Plugin, true)
+        let vs = LauncherViewState.new()
+        let tiles: Vec<plugin.GridItem> = []
+        for i in 0..6 { tiles.push(plugin.GridItem { id: "$i", icon: "image:$i" }) }
+        st.live.plugin.view = .Grid(plugin.GridView { columns: 2, items: tiles })
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        for key in [KEY_RIGHT, KEY_LEFT] {
+            app_plugin_handle_key(mut st, mut vs, HostHandle { raw: 0 }, key, KeyMods {}, 100)
+            assert st.scroll_y == 0.0
+        }
+        app_plugin_handle_key(mut st, mut vs, HostHandle { raw: 0 }, KEY_DOWN, KeyMods {}, 200)
+        assert st.scroll_y > 0.0
+    }
 }

@@ -490,12 +490,20 @@ priv fn app_plugin_refresh_view(mut st: LauncherState, host: HostHandle, now_ns:
                 .Grid(gv) => gv.selected.clone() ?? ""
                 _ => ""
             }
+            let same_layout = (next_view is .Grid && st.live.plugin.view is .Grid)
+                || (next_view is .List && st.live.plugin.view is .List)
             let was_detail = st.live.plugin.view is .Detail(_)
             st.live.plugin.view = move next_view
             plugin_rebuild_flat(mut st.live.plugin, st.query)
             plugin_sync_detail(mut st.live.plugin, was_detail)
             plugin_sync_form(mut st.live.plugin)
-            let want = if explicit_sel.len() > 0 { explicit_sel } else { prev_id }
+            if !same_layout {
+                st.selected = 0
+                st.scroll_y = 0.0
+            } else {
+                st.scroll_y = plugin_list_viewport(st.live.plugin).clamp(st.scroll_y)
+            }
+            let want = if explicit_sel.is_empty() && same_layout { prev_id } else { explicit_sel }
             let cnt = plugin_row_count(st.live.plugin)
             if cnt == 0 {
                 st.selected = 0
@@ -588,7 +596,7 @@ priv fn app_plugin_on_http(
     let msg = if st.live.plugin.pending_images.contains(plugin_req_id) {
         if !is_terminal { return () }
         plugin_image_forget_request(mut st.live.plugin, plugin_req_id)
-        plugin_image_response(mut st.live.plugin, st.home, plugin_req_id, ev)
+        plugin_image_response(mut st.live.plugin, st.home, st.rt.ctl_sock, plugin_req_id, ev)
     } else {
         plugin_http_event_to_abi(plugin_req_id, ev)
     }

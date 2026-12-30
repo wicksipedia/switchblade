@@ -1,12 +1,16 @@
 namespace switchblade
 
-test "only the default live launcher sweeps abandoned image downloads" {
+test "only the default live launcher sweeps legacy image downloads" {
     provide { std.sys.Host, switchblade_host.DesktopHost, Store.Live } {
         let tmp = "${std.sys.temp_dir()}/sb-image-startup-${std.sys.Process.pid()}"
         defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
         let home = resolve_store_home("/Users/demo", tmp)
         let root = host_cache_dir(home, "plugin-images")
         let orphan = "$root/uninstalled/image-23-1.gif"
+        let staging = "$orphan.tmp.712.0001abff"
+        let unrelated = "$orphan.tmp.712.backup"
+        assert Store.write_private(staging, "partial")
+        assert Store.write_private(unrelated, "unrelated")
         let other = "$root/uninstalled/image-favourite.gif"
         let outside = "$tmp/elsewhere/image-45-3.gif"
         assert Store.write_private(orphan, "orphan")
@@ -18,6 +22,8 @@ test "only the default live launcher sweeps abandoned image downloads" {
         assert std.sys.Fs.exists(orphan)?
         plugin_remove_stale_images(home, ctl_default_socket_for_home(home))
         assert !std.sys.Fs.exists(orphan)?
+        assert !std.sys.Fs.exists(staging)?
+        assert std.sys.Fs.exists(unrelated)?
         assert std.sys.Fs.exists(other)?
         assert std.sys.Fs.exists(outside)?
     }
@@ -37,10 +43,16 @@ test "extension removal clears only its own images and preserves plugin data unl
         for purge in [false, true] {
             std.sys.Fs.make_dir_all("${host_extensions_dir(home)}/example")?
             assert Store.write_private(image, "download")
+            let stage = "$image.tmp.716.47"
+            assert Store.write_private(stage, "partial")
+            let scoped = "$root/example/image-987654-4-2.gif.tmp.716.0000ab12"
+            assert Store.write_private(scoped, "partial")
             let args: Vec<str> = ["ext", "remove", "example"]
             if purge { args.push("--purge") }
             assert ext_cli_remove(args, home) == 0
             assert !std.sys.Fs.exists(image)?
+            assert !std.sys.Fs.exists(stage)?
+            assert !std.sys.Fs.exists(scoped)?
             assert std.sys.Fs.exists(active)?
             assert std.sys.Fs.exists(kv)? == !purge
         }
@@ -54,11 +66,38 @@ test "launcher shutdown removes the active plugin's downloaded GIFs" {
         let st = test_launcher(ViewMode.Plugin, true)
         st.home = resolve_store_home("/Users/demo", tmp)
         st.live.plugin = PluginState { slug: "example", instance_id: 4 }
-        let _ = plugin_image_response(mut st.live.plugin, st.home, 1, plugin_test_gif())
+        let _ = plugin_image_response(mut st.live.plugin, st.home, st.rt.ctl_sock, 1, plugin_test_gif())
         let path = plugin_image_path(st.live.plugin, 1)
         assert std.sys.Fs.exists(path)?
         app_shutdown(HostHandle { raw: 0 }, mut st, LauncherViewState.new(), false)
         assert !std.sys.Fs.exists(path)?
         assert st.live.plugin.images.len() == 0
     } }
+}
+
+test "custom socket restarts clear their own downloads and staging files only" {
+    provide { std.sys.Host, switchblade_host.DesktopHost, Store.Live } {
+        let tmp = "${std.sys.temp_dir()}/sb-image-custom-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let home = resolve_store_home("/Users/demo", tmp)
+        let root = host_cache_dir(home, "plugin-images")
+        let socket = "$tmp/custom.sock"
+        let ps = PluginState { slug: "example", instance_id: 4 }
+        let _ = plugin_image_response(mut ps, home, socket, 2, plugin_test_gif())
+        let image = plugin_image_path(ps, 2)
+        assert std.sys.Fs.exists(image)?
+        let stage = "$image.tmp.123.0123abcd"
+        let active = "$root/example/image-4-2.gif"
+        assert Store.write_private(stage, "partial")
+        plugin_remove_stale_images(home, ctl_default_socket_for_home(home))
+        assert std.sys.Fs.exists(image)?
+        assert std.sys.Fs.exists(stage)?
+        assert Store.write_private(active, "active")
+        plugin_remove_stale_images(home, "$tmp/other.sock")
+        assert std.sys.Fs.exists(image)?
+        plugin_remove_stale_images(home, socket)
+        assert !std.sys.Fs.exists(image)?
+        assert !std.sys.Fs.exists(stage)?
+        assert std.sys.Fs.exists(active)?
+    }
 }
