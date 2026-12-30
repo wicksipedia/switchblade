@@ -185,6 +185,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_THUMB_CARD    3u
 #define SWITCHBLADE_THUMB_PREVIEW 4u
 #define SWITCHBLADE_THUMB_CONTACT 5u
+#define SWITCHBLADE_THUMB_GIF     6u
 
 // Application lifecycle operations for switchblade_mac_app_lifecycle.
 #define SWITCHBLADE_APP_OP_QUIT       1u

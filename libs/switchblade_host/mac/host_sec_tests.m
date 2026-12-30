@@ -637,17 +637,17 @@ static NSData *make_real_tiny_png(size_t w, size_t h) {
 static void test_clipboard_bitmap_bomb_cap(void) {
     NSData *tiny = make_real_tiny_png(4, 3);
     NSInteger w = 0, h = 0;
-    bool is_png = false;
-    SEC_CHECK(sys_probe_safe_image_dims(tiny, &w, &h, &is_png) == true);
-    SEC_CHECK(w == 4 && h == 3 && is_png == true);
+    NSString *image_type = nil;
+    SEC_CHECK(sys_probe_safe_image_dims(tiny, &w, &h, &image_type) == true);
+    SEC_CHECK(w == 4 && h == 3 && [image_type isEqualToString:@"public.png"]);
 
     // Reject > 8192 px on either side and > 33,554,432 total pixels (6000 * 6000 = 36,000,000).
-    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(16384u, 16384u), &w, &h, &is_png) == false);
-    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(8193u, 16u), &w, &h, &is_png) == false);
-    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(16u, 8193u), &w, &h, &is_png) == false);
-    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(6000u, 6000u), &w, &h, &is_png) == false);
-    SEC_CHECK(sys_probe_safe_image_dims([NSData data], &w, &h, &is_png) == false);
-    SEC_CHECK(sys_probe_safe_image_dims([NSData dataWithBytes:"not-an-image" length:12], &w, &h, &is_png) == false);
+    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(16384u, 16384u), &w, &h, &image_type) == false);
+    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(8193u, 16u), &w, &h, &image_type) == false);
+    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(16u, 8193u), &w, &h, &image_type) == false);
+    SEC_CHECK(sys_probe_safe_image_dims(make_png_header_only(6000u, 6000u), &w, &h, &image_type) == false);
+    SEC_CHECK(sys_probe_safe_image_dims([NSData data], &w, &h, &image_type) == false);
+    SEC_CHECK(sys_probe_safe_image_dims([NSData dataWithBytes:"not-an-image" length:12], &w, &h, &image_type) == false);
 }
 
 static void test_image_to_png_gates(NSString *tmp_root) {

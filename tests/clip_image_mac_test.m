@@ -407,6 +407,39 @@ int main(void) {
             assert(w == sh && h == sw);
         }
 
+        // A new plugin copy enters history once, even when it also offers a still image.
+        {
+            NSData *png = encode_rgba_image(sw, sh, src_px, (__bridge CFStringRef)UTTypePNG.identifier, kCGColorSpaceSRGB, 0);
+            CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL);
+            NSMutableData *gif = [NSMutableData data];
+            CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)gif,
+                (__bridge CFStringRef)UTTypeGIF.identifier, 2, NULL);
+            CGImageDestinationAddImageFromSource(dest, src, 0, NULL);
+            CGImageDestinationAddImageFromSource(dest, src, 0, NULL);
+            assert(CGImageDestinationFinalize(dest));
+            CFRelease(dest);
+            CFRelease(src);
+
+            NSString *plugins = [dir stringByAppendingPathComponent:@"plugin-images/demo"];
+            assert([[NSFileManager defaultManager] createDirectoryAtPath:plugins withIntermediateDirectories:YES attributes:nil error:nil]);
+            NSString *input = [plugins stringByAppendingPathComponent:@"sample.gif"];
+            assert([gif writeToFile:input atomically:YES]);
+            assert(switchblade_mac_write_clipboard_image(7, (const uint8_t *)input.UTF8String, strlen(input.UTF8String)));
+            assert([[g_fake_pb dataForType:UTTypeGIF.identifier] isEqualToData:gif]);
+            uint8_t buf[4096] = {0};
+            assert(!switchblade_mac_clipboard_poll(7, buf, sizeof(buf)));
+            assert([g_fake_pb setData:png forType:NSPasteboardTypePNG]);
+            assert(switchblade_mac_clipboard_poll_image(7, (const uint8_t *)tmp, strlen(tmp), buf, sizeof(buf) - 1));
+            NSString *row = [NSString stringWithUTF8String:(const char *)buf];
+            assert([row hasSuffix:@".gif\t4\t2"]);
+            NSString *path = [row componentsSeparatedByString:@"\t"].firstObject;
+            assert([[NSData dataWithContentsOfFile:path] isEqualToData:gif]);
+            assert(switchblade_mac_write_clipboard_image(7, (const uint8_t *)path.UTF8String, strlen(path.UTF8String)));
+            assert([[g_fake_pb dataForType:UTTypeGIF.identifier] isEqualToData:gif]);
+            assert(![g_fake_pb dataForType:NSPasteboardTypePNG]);
+            assert(!switchblade_mac_clipboard_poll_image(7, (const uint8_t *)tmp, strlen(tmp), buf, sizeof(buf)));
+        }
+
         [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
         atomic_store(&g_desktop, NULL);
         free(d);
