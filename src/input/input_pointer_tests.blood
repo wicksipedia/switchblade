@@ -442,3 +442,57 @@ test "app_present syncs macOS text-field a11y nodes incrementally without leakin
         }
     }
 }
+
+test "plugin grid footer clicks dispatch the primary and Command Return actions separately" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.platform = Platform.MacOS
+        st.visible = true
+        st.live.plugin.view = .Grid(plugin.GridView { items: [
+            plugin.GridItem { id: "selected", actions: [
+                plugin.action("copy", "Copy GIF", confirm: "Copy the GIF?"),
+                plugin.action("link", "Copy Link", shortcut: "⌘↵", confirm: "Copy the link?"),
+            ] },
+        ] })
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        let vs = LauncherViewState.new()
+        let _ = tabs_snapshot(mut vs, st)
+        for label in ["Copy Link", "Copy GIF"] {
+            let rect = for h in vs.footer_hits { if h.label == label { break h.rect } } else { ui.Rect.zero() }
+            assert rect.w > 0.0
+            tabs_click(mut st, mut vs, HostHandle { raw: 0 }, rect, 1_100_000_000)
+            let expected = if label == "Copy Link" { "link" } else { "copy" }
+            assert st.live.plugin.pending_confirm is .Some(pc) && pc.action_id == expected && pc.item_id == "selected"
+            st.live.plugin.pending_confirm = .None
+        }
+    }
+}
+
+test "plugin confirmation buttons take precedence over a grid action named Cancel" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.platform = Platform.MacOS
+        st.visible = true
+        st.live.plugin.view = .Grid(plugin.GridView { items: [
+            plugin.GridItem { id: "selected", actions: [
+                plugin.action("delete", "Delete", destructive: true),
+                plugin.action("cancel", "Cancel", shortcut: "⌘↵"),
+            ] },
+        ] })
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        let vs = LauncherViewState.new()
+        for label in ["Cancel", "Confirm"] {
+            app_plugin_trigger_action(mut st, host, "delete", "selected", "Delete", 1_000_000_000)
+            assert st.live.plugin.pending_confirm is .Some(pc) && pc.action_id == "delete"
+            let _ = tabs_snapshot(mut vs, st)
+            let rect = for h in vs.footer_hits { if h.label == label { break h.rect } } else { ui.Rect.zero() }
+            assert rect.w > 0.0
+            tabs_click(mut st, mut vs, host, rect, 1_100_000_000)
+            assert st.live.plugin.pending_confirm is .None
+            assert st.mode is ViewMode.Plugin
+            if label == "Cancel" { assert st.overlay.toast.is_empty() }
+            else { assert st.overlay.toast == "Delete" }
+        }
+    }
+}

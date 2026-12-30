@@ -134,6 +134,17 @@ priv fn app_plugin_form_backspace(mut st: LauncherState, host: HostHandle, m: Ke
     }
 }
 
+priv fn plugin_grid_secondary(ps: PluginState, selected: u64) -> Option<(str, str, str)> {
+    if !(ps.view is .Grid) || selected >= ps.flat_grid.len() { return .None }
+    let item = ps.flat_grid[selected]
+    for action in item.actions {
+        if action.shortcut == "⌘↵" && !action.id.is_empty() {
+            return .Some((action.id.clone(), item.id.clone(), action.title.clone()))
+        }
+    }
+    .None
+}
+
 priv fn app_plugin_activate_primary(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if plugin_primary_action(st.live.plugin, st.selected) is .Some((id, item_id, title)) {
         app_plugin_trigger_action(mut st, host, id, item_id, title, now_ns)
@@ -212,6 +223,10 @@ priv fn app_plugin_handle_key(
         return ()
     }
     if key == KEY_RETURN {
+        if mods.only_cmd() && plugin_grid_secondary(st.live.plugin, st.selected) is .Some((id, item_id, title)) {
+            app_plugin_trigger_action(mut st, host, id, item_id, title, now_ns)
+            return ()
+        }
         app_plugin_activate_primary(mut st, host, now_ns)
         return ()
     }
@@ -234,7 +249,11 @@ priv fn app_plugin_handle_key(
         else if key == KEY_UP && st.selected >= cols { st.selected -= cols }
         if st.selected != prev {
             let lv = plugin_list_viewport(st.live.plugin)
-            st.scroll_y = lv.reveal(st.scroll_y, st.selected / cols)
+            let row = st.selected / cols
+            let tile = plugin_grid_tile_rect(lv, cols, st.selected, st.scroll_y)
+            if row != prev / cols || tile.y + tile.h <= lv.top || tile.y >= lv.top + lv.h {
+                st.scroll_y = lv.reveal(st.scroll_y, row)
+            }
             st.dirty = true
             let id = st.live.plugin.flat_grid[st.selected].id.clone()
             app_plugin_send_event(mut st, host, .Select { id }, now_ns)

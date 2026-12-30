@@ -182,6 +182,7 @@ pub struct QueryParam {
 pub enum HttpSink {
     Memory
     Stream
+    Image
 }
 
 /// Outbound HTTP request. When `secret_header` and `secret_key` are non-empty, the host
@@ -210,6 +211,7 @@ pub struct HttpResponse {
 
 @derive(Eq)
 pub struct Clip {
+    pub image: u64 = 0
     pub text: str = ""
     pub html: str = ""
     pub concealed: bool = false

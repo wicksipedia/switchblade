@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_audio.h"
+#include <libgen.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -493,28 +495,43 @@ static void *ctl_accept_thread(void *arg) {
     return NULL;
 }
 
+static int ctl_bind_listener(const char *path) {
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    struct stat st;
+    if (lstat(path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return -1;
+        int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (probe < 0) return -1;
+        bool stale = connect(probe, (struct sockaddr *)&addr, sizeof(addr)) < 0 && errno == ECONNREFUSED;
+        close(probe);
+        if (!stale || unlink(path) != 0) return -1;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    (void)fchmod(fd, 0600);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); return -1; }
+    (void)chmod(path, 0600);
+    if (listen(fd, 8) != 0) { close(fd); unlink(path); return -1; }
+    return fd;
+}
+
 uint64_t switchblade_mac_ctl_start(uint64_t h, const uint8_t *p, uint64_t pl) {
     if (!p || pl == 0 || pl >= sizeof(g_ctl_path)) return 0;
     if (atomic_load(&g_ctl_listen) >= 0) (void)switchblade_mac_ctl_stop(h);
     char path[sizeof(g_ctl_path)];
     os_lin_cstr_from_slice(path, sizeof(path), p, pl);
     (void)os_lin_mkdir_parent_0700(path);
-    struct stat st;
-    if (lstat(path, &st) == 0) {
-        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid() || unlink(path) != 0) return 0;
-    } else if (errno != ENOENT) {
-        return 0;
-    }
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    char parent[sizeof(path)];
+    snprintf(parent, sizeof(parent), "%s", path);
+    int dir = open(dirname(parent), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return 0;
+    int fd = flock(dir, LOCK_EX) == 0 ? ctl_bind_listener(path) : -1;
+    close(dir);
     if (fd < 0) return 0;
-    (void)fchmod(fd, 0600);
-    struct sockaddr_un addr; memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof(addr.sun_path)) { close(fd); return 0; }
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); return 0; }
-    (void)chmod(path, 0600);
-    if (listen(fd, 8) != 0) { close(fd); unlink(path); return 0; }
     pthread_mutex_lock(&g_ctl_mu);
     snprintf(g_ctl_path, sizeof(g_ctl_path), "%s", path);
     for (int i = 0; i < 16; i++) {
@@ -584,14 +601,14 @@ uint64_t switchblade_mac_ctl_stop(uint64_t h) {
     (void)h;
     atomic_store(&g_ctl_stop_flag, true);
     int lfd = atomic_exchange(&g_ctl_listen, -1);
-    if (lfd >= 0) {
-        (void)shutdown(lfd, SHUT_RDWR);
-        close(lfd);
-    }
     pthread_mutex_lock(&g_ctl_mu);
     if (g_ctl_path[0]) {
         unlink(g_ctl_path);
         g_ctl_path[0] = '\0';
+    }
+    if (lfd >= 0) {
+        (void)shutdown(lfd, SHUT_RDWR);
+        close(lfd);
     }
     for (int i = 0; i < 16; i++) {
         if (g_ctl_req_fds[i] >= 0) { close(g_ctl_req_fds[i]); g_ctl_req_fds[i] = -1; }

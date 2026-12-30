@@ -650,6 +650,7 @@ priv layer Store.FailConfigWrites: Store {
     fn read_private(path: str) -> str { let _ = path; "" }
     fn read_private_checked(path: str) -> ConfigRead { let _ = path; ConfigRead.Missing }
     fn write_private(path: str, text: str) -> bool { let _ = path; let _ = text; false }
+    fn write_private_bytes(path: str, data: [u8]) -> bool { let _ = path; let _ = data; false }
     fn unlink(path: str) { let _ = path }
 }
 

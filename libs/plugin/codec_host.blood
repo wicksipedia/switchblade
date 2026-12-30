@@ -20,6 +20,7 @@ priv fn log_level_from_str(s: str) -> Result<LogLevel, str> {
 
 priv fn clip_to_cbor(clip: Clip) -> Cbor {
     let m: Vec<(str, Cbor)> = []
+    if clip.image != 0 { push_kv(mut m, "i", .Uint(clip.image)) }
     push_str_if(mut m, "t", clip.text)
     push_str_if(mut m, "h", clip.html)
     push_bool_if(mut m, "c", clip.concealed)
@@ -29,6 +30,7 @@ priv fn clip_to_cbor(clip: Clip) -> Cbor {
 priv fn clip_from_cbor(c: Cbor) -> Result<Clip, str> {
     expect_map(c)?
     .Ok(Clip {
+        image: opt_u64_or(c, "i", 0)?,
         text: opt_str_or(c, "t", "")?,
         html: opt_str_or(c, "h", "")?,
         concealed: opt_bool_or(c, "c", false)?,
@@ -50,7 +52,9 @@ priv fn http_request_to_cbor(req: HttpRequest) -> Cbor {
         push_kv(mut m, "h", headers_to_cbor(req.headers))
     }
     push_bytes_if(mut m, "b", req.body)
-    if req.sink is .Stream {
+    if req.sink is .Image {
+        push_kv(mut m, "s", .Text("image"))
+    } else if req.sink is .Stream {
         push_kv(mut m, "s", .Text("stream"))
     }
     if req.timeout_ms != 10_000 {
@@ -76,6 +80,8 @@ priv fn http_request_from_cbor(c: Cbor) -> Result<HttpRequest, str> {
     let sink_s = opt_str_or(c, "s", "memory")?
     let sink: HttpSink = if sink_s == "memory" {
         .Memory
+    } else if sink_s == "image" {
+        .Image
     } else if sink_s == "stream" {
         .Stream
     } else {
