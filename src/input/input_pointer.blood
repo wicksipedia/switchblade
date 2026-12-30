@@ -159,7 +159,7 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
         return true
     }
     match st.mode {
-        ViewMode.Plugin => if plugin_grid_secondary(st.live.plugin, st.selected) is .Some((_, _, title)) && label == title {
+        ViewMode.Plugin => if st.live.plugin.pending_confirm is .None && plugin_grid_secondary(st.live.plugin, st.selected) is .Some((_, _, title)) && label == title {
             app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_CMD, now_ns)
             return true
         }

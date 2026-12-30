@@ -465,3 +465,32 @@ test "plugin grid footer clicks dispatch the primary and Command Return actions 
         }
     }
 }
+
+test "plugin confirmation buttons take precedence over a grid action named Cancel" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.platform = Platform.MacOS
+        st.visible = true
+        st.live.plugin.view = .Grid(plugin.GridView { items: [
+            plugin.GridItem { id: "selected", actions: [
+                plugin.action("delete", "Delete", destructive: true),
+                plugin.action("cancel", "Cancel", shortcut: "⌘↵"),
+            ] },
+        ] })
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        let vs = LauncherViewState.new()
+        for label in ["Cancel", "Confirm"] {
+            app_plugin_trigger_action(mut st, host, "delete", "selected", "Delete", 1_000_000_000)
+            assert st.live.plugin.pending_confirm is .Some(pc) && pc.action_id == "delete"
+            let _ = tabs_snapshot(mut vs, st)
+            let rect = for h in vs.footer_hits { if h.label == label { break h.rect } } else { ui.Rect.zero() }
+            assert rect.w > 0.0
+            tabs_click(mut st, mut vs, host, rect, 1_100_000_000)
+            assert st.live.plugin.pending_confirm is .None
+            assert st.mode is ViewMode.Plugin
+            if label == "Cancel" { assert st.overlay.toast.is_empty() }
+            else { assert st.overlay.toast == "Delete" }
+        }
+    }
+}
