@@ -362,6 +362,8 @@ test "every view variant round-trips and sanitize_view cleans strings" {
 
 test "every host call and host reply round-trips" {
     let calls: Vec<HostCall> = [
+        .HttpSend(HttpRequest { url: "https://example.com/a.gif", sink: .Image }),
+        .ClipWrite { clip: Clip { image: 7 }, ttl_ms: 0 },
         .HttpSend(HttpRequest {
             method: "POST",
             url: "https://api.github.com/graphql",

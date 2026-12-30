@@ -1,0 +1,77 @@
+namespace switchblade
+
+priv fn plugin_test_gif() -> HttpEvent {
+    let body = std.bytes.Bytes.new()
+    body.push_str("GIF89a")
+    for b in [1u8, 0, 1, 0, 128, 0, 0, 0, 0, 0, 255, 255, 255, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59] {
+        body.push_byte(b)
+    }
+    HttpEvent { kind: HttpEventKind.Response, status: 200, body }
+}
+
+test "plugin image IDs resolve only while the active instance owns the cached file" {
+    provide { std.sys.Host, switchblade_host.DesktopHost, Store.Live } {
+        let tmp = "${std.sys.temp_dir()}/sb-plugin-images-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let home = resolve_store_home("/Users/demo", tmp)
+        let ps = PluginState { slug: "example", instance_id: 9 }
+        let ev = plugin_test_gif()
+        let result = plugin_image_response(mut ps, home, 1, ev)
+        assert result is .HttpDone { id, result: .Ok(resp) } && id.raw == 1 && resp.status == 200 && resp.body.len() == 0
+        let first = plugin_image_path(ps, 1)
+        assert first.starts_with("$tmp/cache/plugin-images/example/")
+        assert gif_file_width(first) == 1
+        if !std.os.windows() { assert (std.sys.Fs.stat(first)?.mode & 511u16) == 384u16 }
+        assert plugin_image_path(PluginState {}, 1).is_empty()
+        for i in 2..(PLUGIN_IMAGE_LIMIT + 2) {
+            let _ = plugin_image_response(mut ps, home, i, ev)
+        }
+        assert ps.images.len() == PLUGIN_IMAGE_LIMIT && plugin_image_path(ps, 1).is_empty()
+        assert !std.sys.Fs.exists(first)?
+        let last = plugin_image_path(ps, PLUGIN_IMAGE_LIMIT + 1)
+        plugin_clear_images(mut ps)
+        assert ps.images.len() == 0 && !std.sys.Fs.exists(last)?
+    }
+}
+
+test "plugin images reject path traversal, HTTP errors, truncated files and malformed frames" {
+    provide { std.sys.Host, Store.None } {
+        let ps = PluginState { slug: "../other", instance_id: 2 }
+        let ev = plugin_test_gif()
+        assert plugin_image_response(mut ps, "/demo", 1, ev) is .HttpDone { result: .Err, .. }
+        ps.slug = "demo"
+        ev.status = 404
+        assert plugin_image_response(mut ps, "/demo", 2, ev) is .HttpDone { result: .Err, .. }
+        ev.status = 200
+        ev.rflags = HTTP_RFLAG_TRUNCATED
+        assert plugin_image_response(mut ps, "/demo", 3, ev) is .HttpDone { result: .Err, .. }
+        ev.rflags = 0
+        ev.body.push_byte(';')
+        assert plugin_image_response(mut ps, "/demo", 4, ev) is .HttpDone { result: .Err, .. }
+        assert ps.images.len() == 0
+    }
+}
+
+test "a grid resolves only its own images and exposes the selected Command Return action" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.live.plugin.images = [(7, "/fixture/owned.gif")]
+        st.live.plugin.view = .Grid(plugin.GridView { items: [
+            plugin.GridItem { id: "a", icon: "image:7", actions: [
+                plugin.action("copy", "Copy GIF"), plugin.action("link", "Copy Link", shortcut: "⌘↵")
+            ] },
+            plugin.GridItem { id: "b", icon: "image:8" },
+        ] })
+        plugin_rebuild_flat(mut st.live.plugin, "")
+        assert app_animating_image(st)
+        assert plugin_primary_action(st.live.plugin, 0) is .Some((primary, _, _)) && primary == "copy"
+        assert plugin_grid_secondary(st.live.plugin, 0) is .Some((secondary, item, _)) && secondary == "link" && item == "a"
+        assert plugin_grid_secondary(st.live.plugin, 1) is .None
+        let (text, _) = pt_render_text(st)
+        assert text.contains("/fixture/owned.gif") && text.contains("Copy Link")
+        st.visible = false
+        assert !app_animating_image(st)
+    }
+}

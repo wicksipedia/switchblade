@@ -113,7 +113,7 @@ priv fn plugin_root_drain_outcome(
                     max_bytes,
                     headers,
                 }
-                if host_http_send(host, router_id, spec, h.body.view_of()) {
+                if !h.image && host_http_send(host, router_id, spec, h.body.view_of()) {
                     HttpRouter.register(mut st.live.http, router_id, HttpOwner.Plugin { instance_id: ctx.instance_id, plugin_req_id: h.req_id.raw })
                     req_map.push((router_id, h.req_id.raw))
                 } else {
@@ -131,6 +131,7 @@ priv fn plugin_root_drain_outcome(
             }
             .ClipWrite { clip, ttl_ms } => {
                 let _ = ttl_ms
+                if clip.image != 0 { continue }
                 if clip.html.len() > 0 && !clip.concealed {
                     let _ = Clipboard.write_rich(host, clip.text, "", clip.html)
                 } else {

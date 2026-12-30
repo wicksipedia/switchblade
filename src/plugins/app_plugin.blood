@@ -81,6 +81,7 @@ priv fn plugin_cancel_req_map(mut http: HttpRouter, host: HostHandle, mut req_ma
 
 priv fn app_plugin_cancel_all_http(mut st: LauncherState, host: HostHandle) needs { Http } {
     plugin_cancel_req_map(mut st.live.http, host, mut st.live.plugin.req_map)
+    st.live.plugin.pending_images.clear()
 }
 
 priv fn plugin_remove_req(mut req_map: Vec<(u64, u64)>, plugin_req_id: u64) -> Option<u64> {
@@ -101,6 +102,7 @@ priv fn plugin_remove_req(mut req_map: Vec<(u64, u64)>, plugin_req_id: u64) -> O
 /// Close and zero the active plugin instance, cancelling in-flight HTTP and flushing logs.
 priv fn app_plugin_close(mut st: LauncherState, host: HostHandle) needs { Http, Store } {
     app_plugin_cancel_all_http(mut st, host)
+    plugin_clear_images(mut st.live.plugin)
     st.live.plugin.instance_id = 0
     st.live.plugin.form_secrets.clear()
     st.live.plugin.pending_confirm = .None
@@ -348,7 +350,7 @@ priv fn app_plugin_apply_outcome(
     for eff in outcome.effects {
         match eff {
             .HttpSend(h) => {
-                let flags: u64 = HTTP_NO_REDIRECT | (if h.stream { HTTP_STREAM } else { 0 })
+                let flags: u64 = HTTP_NO_REDIRECT | (if h.image { HTTP_PUBLIC_ONLY } else { 0 }) | (if h.stream { HTTP_STREAM } else { 0 })
                 let max_bytes: u64 = if h.stream { 0 } else { PLUGIN_HTTP_MAX_BYTES }
                 let headers: Vec<HttpHeader> = Vec.with_capacity<HttpHeader>(h.headers.len())
                 for hdr in h.headers {
@@ -366,6 +368,7 @@ priv fn app_plugin_apply_outcome(
                 if host_http_send(host, router_id, spec, h.body.view_of()) {
                     HttpRouter.register(mut st.live.http, router_id, HttpOwner.Plugin { instance_id: st.live.plugin.instance_id, plugin_req_id: h.req_id.raw })
                     st.live.plugin.req_map.push((router_id, h.req_id.raw))
+                    if h.image { st.live.plugin.pending_images.push(h.req_id.raw) }
                 } else {
                     follow_ups.push(.HttpDone {
                         id: h.req_id,
@@ -374,6 +377,7 @@ priv fn app_plugin_apply_outcome(
                 }
             }
             .HttpCancel(req_id) => {
+                plugin_image_forget_request(mut st.live.plugin, req_id.raw)
                 if plugin_remove_req(mut st.live.plugin.req_map, req_id.raw) is .Some(router_id) {
                     let _ = host_http_cancel(host, router_id)
                     HttpRouter.remove(mut st.live.http, router_id)
@@ -381,7 +385,14 @@ priv fn app_plugin_apply_outcome(
             }
             .ClipWrite { clip, ttl_ms } => {
                 let _ = ttl_ms
-                if clip.html.len() > 0 && !clip.concealed {
+                if clip.image != 0 {
+                    let path = plugin_image_path(st.live.plugin, clip.image)
+                    if clip.concealed || path.is_empty() || !host_write_clipboard_image(host, path) {
+                        app_plugin_toast(mut st, host, "Couldn’t copy image", now_ns)
+                    } else {
+                        app_plugin_toast(mut st, host, "Copied image", now_ns)
+                    }
+                } else if clip.html.len() > 0 && !clip.concealed {
                     let _ = Clipboard.write_rich(host, clip.text, "", clip.html)
                 } else {
                     let kind = if clip.concealed { ClipboardWriteKind.ConcealedSecret } else { ClipboardWriteKind.Standard }
@@ -559,7 +570,7 @@ priv fn app_plugin_on_http(
     plugin_req_id: u64,
     ev: HttpEvent,
     now_ns: u64,
-) needs { AppServices, std.sys.Clock } {
+) needs { AppServices, std.sys.Clock, std.sys.Fs } {
     if instance_id == 0 { return () }
     if st.live.plugin.instance_id != instance_id {
         app_plugin_root_on_http(mut st, host, instance_id, plugin_req_id, ev, now_ns)
@@ -570,7 +581,13 @@ priv fn app_plugin_on_http(
         let _ = plugin_remove_req(mut st.live.plugin.req_map, plugin_req_id)
     }
     if st.live.plugin.inst is .None { return () }
-    let msg = plugin_http_event_to_abi(plugin_req_id, ev)
+    let msg = if st.live.plugin.pending_images.contains(plugin_req_id) {
+        if !is_terminal { return () }
+        plugin_image_forget_request(mut st.live.plugin, plugin_req_id)
+        plugin_image_response(mut st.live.plugin, st.home, plugin_req_id, ev)
+    } else {
+        plugin_http_event_to_abi(plugin_req_id, ev)
+    }
     app_plugin_send_event(mut st, host, msg, now_ns)
     if app_plugin_no_view_idle(st) {
         app_plugin_close(mut st, host)

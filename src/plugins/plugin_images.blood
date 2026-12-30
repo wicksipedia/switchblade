@@ -1,0 +1,84 @@
+namespace switchblade
+
+priv const PLUGIN_IMAGE_LIMIT: u64 = 32
+
+priv fn plugin_image_path(ps: PluginState, id: u64) -> str {
+    for image in ps.images {
+        if image.0 == id { return image.1.clone() }
+    }
+    ""
+}
+
+priv fn plugin_image_forget_request(mut ps: PluginState, id: u64) {
+    ps.pending_images.retain(|pending: u64| -> bool { pending != id })
+}
+
+priv fn plugin_clear_images(mut ps: PluginState) needs { Store } {
+    for image in ps.images { Store.unlink(image.1) }
+    ps.images.clear()
+}
+
+priv fn plugin_gif_valid(data: [u8]) -> bool {
+    if data.len() < 26 || data.len() > PLUGIN_HTTP_MAX_BYTES { return false }
+    let width = gif_header_width(data)
+    let height = data[8].to_u64() + 256 * data[9].to_u64()
+    if width == 0 || width > 2048 || height == 0 || height > 2048 { return false }
+    let pos: u64 = 13
+    if (data[10] & 128) != 0 { pos = pos + (6u64 << (data[10] & 7).to_u64()) }
+    let frames: u64 = 0
+    while pos < data.len() {
+        let marker = data[pos]
+        pos = pos + 1
+        if marker == ';' { return frames > 0 && pos == data.len() }
+        if marker == '!' {
+            pos = pos + 1
+        } else if marker == ',' {
+            if pos + 9 >= data.len() { return false }
+            let w = data[pos + 4].to_u64() + 256 * data[pos + 5].to_u64()
+            let h = data[pos + 6].to_u64() + 256 * data[pos + 7].to_u64()
+            if w == 0 || w > width || h == 0 || h > height { return false }
+            let packed = data[pos + 8]
+            pos = pos + 9
+            if (packed & 128) != 0 { pos = pos + (6u64 << (packed & 7).to_u64()) }
+            if pos + 1 >= data.len() || data[pos] < 2 || data[pos] > 8 || data[pos + 1] == 0 { return false }
+            pos = pos + 1
+            frames = frames + 1
+        } else { return false }
+        while pos < data.len() {
+            let count = data[pos].to_u64()
+            pos = pos + 1 + count
+            if count == 0 { break }
+        }
+    }
+    false
+}
+
+priv fn plugin_image_response(mut ps: PluginState, home: str, raw: u64, ev: HttpEvent) -> plugin.Event needs { Store, std.sys.Fs } {
+    let id = plugin.ReqId { raw }
+    if !(ev.kind is HttpEventKind.Response) || ev.status != 200 {
+        return .HttpDone { id, result: .Err(plugin.Error { kind: .Network, detail: "Image download failed" }) }
+    }
+    if (ev.rflags & HTTP_RFLAG_TRUNCATED) != 0 || !plugin_gif_valid(ev.body.view_of()) {
+        return .HttpDone { id, result: .Err(plugin.Error { kind: .InvalidInput, detail: "Invalid or oversized GIF" }) }
+    }
+    if home.is_empty() || !ext_slug_valid(ps.slug) || raw == 0 || ps.instance_id == 0 {
+        return .HttpDone { id, result: .Err(plugin.Error { kind: .Io, detail: "Image cache unavailable" }) }
+    }
+    let dir = host_cache_dir(home, "plugin-images/${ps.slug}")
+    if ps.images.len() == 0 {
+        let (files, _) = gif_list_gif_names(dir)
+        for file in files {
+            if file.starts_with("image-") { Store.unlink("$dir/$file") }
+        }
+    }
+    let path = "$dir/image-${ps.instance_id}-$raw.gif"
+    if !Store.write_private_bytes(path, ev.body.view_of()) {
+        return .HttpDone { id, result: .Err(plugin.Error { kind: .Io, detail: "Couldn’t cache image" }) }
+    }
+    if ps.images.len() >= PLUGIN_IMAGE_LIMIT {
+        Store.unlink(ps.images[0].1)
+        let _ = (try ps.images.remove(0)).ok()
+    }
+    ps.images.push((raw, path))
+    .HttpDone { id, result: .Ok(plugin.HttpResponse { status: 200 }) }
+}

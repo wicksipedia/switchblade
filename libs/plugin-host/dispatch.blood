@@ -129,6 +129,7 @@ priv fn dispatch_http_send(
         url: move full_url,
         headers: move headers,
         body: request.body.clone(),
+        image: request.sink is .Image,
         stream: request.sink is .Stream,
         timeout_ms: timeout_ms,
     }))
@@ -166,10 +167,14 @@ priv fn dispatch_host_call(
             if !can_write_clipboard(inst.grants.clipboard) {
                 return err_reply(.Denied, "clipboard write capability not granted")
             }
+            if clip.image != 0 && (clip.concealed || !clip.text.is_empty() || !clip.html.is_empty()) {
+                return err_reply(.InvalidInput, "An image must be the only clipboard content")
+            }
             outcome.effects.push(.ClipWrite { clip: clip.clone(), ttl_ms: ttl_ms })
             .Ok
         },
         .ClipPaste { clip, hide } => {
+            if clip.image != 0 { return err_reply(.InvalidInput, "Paste supports text only") }
             if !can_write_clipboard(inst.grants.clipboard) {
                 return err_reply(.Denied, "clipboard write capability not granted")
             }

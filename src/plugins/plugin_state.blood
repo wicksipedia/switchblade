@@ -37,6 +37,8 @@ pub struct PluginState {
     pub form_values: Vec<(str, plugin.FieldValue)> = []
     /// `(router_req_id, plugin_req_id)` for in-flight HTTP requests owned by this instance.
     pub req_map: Vec<(u64, u64)> = []
+    pub pending_images: Vec<u64> = []
+    pub images: Vec<(u64, str)> = []
     pub last_trap: Option<plugin.TrapInfo> = .None
     pub error_msg: str = ""
     pub yield_pending: bool = false

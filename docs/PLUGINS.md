@@ -56,6 +56,12 @@ Included examples under `plugins/`:
 | `plugins/hackernews` | `top` (`view`), widget `top-story` | Live `plugin.Http` search with cancel, `std.json`, split-pane list, Root widget card |
 | `plugins/github` | `prs` (`view`) | Host-injected `Authorization` secret header, masked `FormField.Secret`, `Back` |
 
+## Display a GIF in a grid
+
+In a view command, send a `plugin.HttpRequest` with `sink: .Image` to a permitted HTTPS host. On success, `HttpDone` returns an empty body. Set the grid item’s icon to `"image:${id.raw}"` using that request ID. The selected tile animates on macOS. A grid item action with `shortcut: "⌘↵"` runs on Command-Return.
+
+With clipboard write permission, call `plugin.Clipboard.write(plugin.Clip { image: id.raw }, 0)` to copy the original GIF. Image IDs belong to the active plugin instance. The host keeps the latest 32 successful downloads and accepts GIFs up to 4 MiB and 2048 pixels per side.
+
 ## Writing a plugin
 
 Plugins depend only on `plugin` (`libs/plugin/`; no `ffi` block and no `@export` boilerplate). Time, randomness,

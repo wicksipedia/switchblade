@@ -316,6 +316,14 @@ priv fn plugin_render_grid(
             let rim = view_glass_themed(vs.th, if is_sel { GlassTone.AccentRim } else { GlassTone.ControlRim })
             view_box(mut vs, r, grid_clip, RADIUS_PILL, RULE_W, fill, rim)
             let it = ps.flat_grid[i]
+            if it.icon.starts_with("image:") {
+                let path = plugin_image_path(ps, parse_u64(it.icon[6..]) ?? 0)
+                if !path.is_empty() {
+                    let kind = if is_sel && std.os.macos() { ICON_GIF_PLAYING } else { ICON_GIF_THUMB }
+                    view_emit_icon(mut vs, r.inset(4.0), grid_clip, path, kind, 0, RADIUS_INNER, IconTint.Native)
+                    continue
+                }
+            }
             let icon_r = ui.Rect { x: r.x + (r.w - 28.0) * 0.5, y: r.y + 10.0, w: 28.0, h: 28.0 }
             view_emit_ext_icon(mut vs, icon_r, grid_clip, "", plugin_pick_symbol(it.icon, ps.symbol), plugin_pick_tint(it.tint, ps.tint), ExtIconOptions { selected: is_sel })
             if it.title.len() > 0 {
@@ -482,6 +490,9 @@ priv fn render_plugin_view(
             }
             .Grid(gv) => {
                 plugin_render_grid(mut vs, ps, gv, query, query_w_pt, selected, scroll_y, sopts, full_clip)
+                if plugin_grid_secondary(ps, selected) is .Some((_, _, label)) {
+                    hints.push(FooterHint { label, keys: ["⌘", "↵"] })
+                }
                 if gv.can_go_back { hints.push(FooterHint { label: "Back", keys: ["⎋"] }) }
                 if plugin_primary_action(ps, selected) is .Some((_, _, act_title)) {
                     hints.push(FooterHint { label: act_title, keys: ["↵"], primary: true })
