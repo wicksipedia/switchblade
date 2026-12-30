@@ -68,6 +68,7 @@ pub enum HttpOwner {
     WeatherSuggest { seq: u64 },
     Stock { seq: u64 },
     Translate { seq: u64 },
+    Gif { generation: u64, slot: u64 },
     Plugin { instance_id: u64, plugin_req_id: u64 },
 }
 
@@ -753,6 +754,9 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                     if stock_net_on_event(mut st.live.http, host, seq, events[i]) is .Some(rec) {
                         app_stock_apply_record(mut st, mut vs, host, rec, now_s)
                     }
+                }
+                HttpOwner.Gif { generation, slot } => {
+                    app_gif_online_event(mut st, host, generation, slot, events[i], now_s)
                 }
                 HttpOwner.Translate { seq } => {
                     if translate_net_on_event(mut st.live.http, seq, events[i]) is .Some(rec) {

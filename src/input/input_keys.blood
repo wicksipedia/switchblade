@@ -82,6 +82,11 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
                 app_chat_submit(mut st, host, prompt, now_ns)
             }
         }
+    } else if st.mode is ViewMode.Gif && st.live.gif.request is .None {
+        let query = if st.query.starts_with(GIF_TENOR_PREFIX) { gif_online_term(st.query) } else { "$GIF_TENOR_PREFIX ${st.query}" }
+        app_set_query_plain(mut st, query)
+        app_refresh_results(mut st, mut vs, host)
+        st.dirty = true
     } else if st.mode is ViewMode.Processes {
         app_toggle_process_sort(mut st, mut vs)
     } else if st.mode is ViewMode.Storage && !st.storage.cleanup.reviewing {

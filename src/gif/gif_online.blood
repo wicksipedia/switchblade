@@ -1,0 +1,142 @@
+namespace switchblade
+
+priv const GIF_ONLINE_LIMIT: u64 = 12
+priv const GIF_ONLINE_BYTES: u64 = 4_194_304
+
+pub struct GifOnline {
+    pub query: str = ""
+    pub items: Vec<GifItem> = []
+    pub status: str = ""
+    pub generation: u64 = 0
+    pub due_ns: u64 = 0
+    pub restart: bool = false
+    pub queue: Vec<GifItem> = []
+    pub next: u64 = 0
+    pub active: u64 = 0
+}
+
+priv fn gif_online_query(mut online: GifOnline, term: str) {
+    if online.query == term { return () }
+    let generation = online.generation + 1
+    online = GifOnline {
+        query: term.clone(), generation, restart: true,
+        status: if term.is_empty() { "" } else { "Searching Tenor…" },
+    }
+}
+
+priv fn gif_online_cancel(mut http: HttpRouter, host: HostHandle) needs { Http } {
+    for req in http.active {
+        if req.owner is HttpOwner.Gif { .. } {
+            let _ = host_http_cancel(host, req.req_id)
+        }
+    }
+    http.active.retain(|p: HttpPending| -> bool { !(p.owner is HttpOwner.Gif { .. }) })
+}
+
+priv fn gif_online_send(mut http: HttpRouter, host: HostHandle, generation: u64, slot: u64, url: str) -> bool needs { Http } {
+    if slot == 0 {
+        if !url.starts_with("https://tenor.com/search/") { return false }
+    } else if !gif_tenor_media(url) { return false }
+    let id = HttpRouter.alloc_id(mut http)
+    let spec = HttpSpec {
+        url: url.clone(), flags: HTTP_PUBLIC_ONLY | HTTP_NO_REDIRECT,
+        max_bytes: if slot == 0 { 1_048_576 } else { GIF_ONLINE_BYTES },
+    }
+    let empty: Vec<u8> = []
+    if !host_http_send(host, id, spec, empty.view_of()) { return false }
+    HttpRouter.register(mut http, id, HttpOwner.Gif { generation, slot })
+    true
+}
+
+priv fn app_gif_online_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+    if !st.is_live() { return () }
+    if !st.visible || !(st.mode is ViewMode.Gif) {
+        if st.live.gif.online.restart || !st.live.gif.online.query.is_empty() {
+            gif_online_cancel(mut st.live.http, host)
+            if !st.live.gif.online.query.is_empty() {
+                gif_online_query(mut st.live.gif.online, "")
+                st.live.gif.hits.clear()
+            }
+            st.live.gif.online.restart = false
+        }
+        return
+    }
+    if st.live.gif.online.query.is_empty() {
+        gif_online_query(mut st.live.gif.online, gif_online_term(st.query))
+    }
+    if st.live.gif.online.restart {
+        gif_online_cancel(mut st.live.http, host)
+        st.live.gif.online.restart = false
+        if st.live.gif.online.query.len() > 0 { st.live.gif.online.due_ns = now_ns + 300_000_000 }
+    }
+    let due = st.live.gif.online.due_ns
+    if due == 0 || now_ns < due { return () }
+    st.live.gif.online.due_ns = 0
+    let url = gif_tenor_url(st.live.gif.online.query)
+    if !gif_online_send(mut st.live.http, host, st.live.gif.online.generation, 0, url) {
+        st.live.gif.online.status = if url.is_empty() { "Enter a search term" } else { "Couldn’t start Tenor search" }
+        app_gif_online_changed(mut st)
+    }
+}
+
+priv fn gif_online_fill(mut online: GifOnline, mut http: HttpRouter, host: HostHandle) needs { Http } {
+    while online.active < 3 && online.next < std.num.min(online.queue.len(), GIF_ONLINE_LIMIT) {
+        let idx = online.next
+        online.next = idx + 1
+        if gif_online_send(mut http, host, online.generation, idx + 1, online.queue[idx].source) {
+            online.active = online.active + 1
+        }
+    }
+    online.status = if online.active > 0 { "Loading GIFs…" }
+        else if online.items.len() > 0 { "" }
+        else if online.queue.len() == 0 { "No GIFs found" }
+        else { "Couldn’t load GIFs" }
+}
+
+priv fn gif_online_valid(bytes: [u8]) -> bool {
+    let width = gif_header_width(bytes)
+    if width == 0 || width > 2048 || bytes.len() < 14 || bytes.len() > GIF_ONLINE_BYTES { return false }
+    let height = bytes[8].to_u64() + bytes[9].to_u64() * 256
+    height > 0 && height <= 2048 && bytes[bytes.len() - 1] == 59
+}
+
+priv fn gif_online_prune(dir: str) needs { Store, std.sys.Fs } {
+    let (files, _) = gif_list_gif_names(dir)
+    let keep = 2 * GIF_ONLINE_LIMIT
+    if files.len() <= keep { return () }
+    files.sort()
+    for i in 0..(files.len() - keep) {
+        if files[i].starts_with("tenor-") { Store.unlink("$dir/${files[i]}") }
+    }
+}
+
+priv fn gif_online_event(mut online: GifOnline, mut http: HttpRouter, host: HostHandle, slot: u64, ev: HttpEvent, dir: str, now_s: i64) needs { Http, Store, std.sys.Fs } {
+    let ok = ev.kind is HttpEventKind.Response && ev.status == 200 && (ev.rflags & HTTP_RFLAG_TRUNCATED) == 0
+    if slot == 0 {
+        if !ok {
+            online.status = "Couldn’t search Tenor"
+            return
+        }
+        online.queue = gif_tenor_parse(std.text.from_utf8_lossy(ev.body.view_of()))
+        gif_online_prune(dir)
+    } else {
+        if slot > online.queue.len() || online.active == 0 { return () }
+        online.active = online.active - 1
+        if ok && gif_online_valid(ev.body.view_of()) {
+            let item = online.queue[slot - 1].clone()
+            item.path = "$dir/tenor-$now_s-${link_cache_key_hex(item.source)}.gif"
+            if Store.write_private_bytes(item.path, ev.body.view_of()) {
+                online.items.push(move item)
+            }
+        }
+    }
+    gif_online_fill(mut online, mut http, host)
+}
+
+priv fn app_gif_online_event(mut st: LauncherState, host: HostHandle, generation: u64, slot: u64, ev: HttpEvent, now_s: i64) needs { Http, Store, std.sys.Fs } {
+    if !st.visible || !(st.mode is ViewMode.Gif) || generation != st.live.gif.online.generation { return () }
+    if ev.kind is HttpEventKind.Headers || ev.kind is HttpEventKind.Chunk { return () }
+    let dir = host_cache_dir(st.home, "gif-online")
+    gif_online_event(mut st.live.gif.online, mut st.live.http, host, slot, ev, dir, now_s)
+    app_gif_online_changed(mut st)
+}

@@ -1,0 +1,88 @@
+namespace switchblade
+
+test "online GIF edits reset the search while repeats keep the existing request" {
+    let g = GifOnline {}
+    gif_online_query(mut g, "happy")
+    assert g.restart && g.generation == 1 && g.query == "happy"
+    g.restart = false
+    g.due_ns = 10
+    gif_online_query(mut g, "happy")
+    assert !g.restart && g.due_ns == 10
+    gif_online_query(mut g, "")
+    assert g.restart && g.generation == 2 && g.due_ns == 0 && g.status.is_empty()
+}
+
+test "cancelling an online GIF request leaves other HTTP owners registered" {
+    provide { Http.None } {
+        let r = HttpRouter {}
+        HttpRouter.register(mut r, 1, HttpOwner.Gif { generation: 1, slot: 0 })
+        HttpRouter.register(mut r, 2, HttpOwner.RatesFiatPrimary)
+        gif_online_cancel(mut r, HostHandle { raw: 0 })
+        assert r.active.len() == 1 && r.active[0].req_id == 2
+    }
+}
+
+test "online GIF responses reject truncated or non-GIF files and cache privately" {
+    provide { std.sys.Host, switchblade_host.DesktopHost, Store.Live, Http.None } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-online-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let body = std.bytes.Bytes.new()
+        body.push_str("GIF89a")
+        for b in [1u8, 0, 1, 0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59] { body.push_byte(b) }
+        assert gif_online_valid(body.view_of())
+        assert !gif_online_valid(std.bytes.of_str("not a GIF").view_of())
+        let g = GifOnline { queue: gif_tenor_parse("<img src='https://media.tenor.com/a/x.gif'>"), next: 1, active: 1 }
+        let r = HttpRouter {}
+        let ev = HttpEvent { kind: HttpEventKind.Response, status: 200, body, rflags: HTTP_RFLAG_TRUNCATED }
+        gif_online_event(mut g, mut r, HostHandle { raw: 0 }, 1, ev, tmp, 10)
+        assert g.items.len() == 0
+        g.active = 1
+        ev.rflags = 0
+        gif_online_event(mut g, mut r, HostHandle { raw: 0 }, 1, ev, tmp, 11)
+        assert g.items.len() == 1 && g.items[0].source == "https://media.tenor.com/a/x.gif"
+        assert gif_file_width(g.items[0].path) == 1
+        if !std.os.windows() { assert (std.sys.Fs.stat(g.items[0].path)?.mode & 511u16) == 384u16 }
+    }
+}
+
+test "online GIFs debounce, route results and discard stale downloads across a hide" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let st = test_launcher(ViewMode.Gif, false)
+        st.visible = true
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        app_set_query_plain(mut st, "tenor: happy")
+        app_gif_rebuild(mut st)
+        app_gif_online_tick(mut st, host, 1)
+        app_gif_online_tick(mut st, host, 300_000_000)
+        assert HttpSimControl.requests().len() == 0
+        app_gif_online_tick(mut st, host, 300_000_001)
+        let page = HttpSimControl.requests()[0]
+        assert page.url == "https://tenor.com/search/happy-gifs"
+        assert page.flags == (HTTP_PUBLIC_ONLY | HTTP_NO_REDIRECT)
+        let html = "<img src='https://media.tenor.com/a/x.gif'><img src='https://media.tenor.com/b/y.gif'>"
+        HttpSimControl.push_event(sim_http_resp(page.req_id, 200, html, 0), false)
+        app_http_on_ready(mut st, mut vs, host, 400_000_000)
+        assert HttpSimControl.requests().len() == 3 && st.live.gif.online.active == 2
+        let download = HttpSimControl.requests()[1]
+        assert download.url == "https://media.tenor.com/a/x.gif"
+        let body = std.bytes.Bytes.new()
+        body.push_str("GIF89a")
+        for b in [1u8, 0, 1, 0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59] { body.push_byte(b) }
+        let ev = HttpEvent { kind: HttpEventKind.Response, req_id: download.req_id, status: 200, body }
+        HttpSimControl.push_event(ev, false)
+        app_http_on_ready(mut st, mut vs, host, 500_000_000)
+        assert st.live.gif.hits.len() == 1 && st.live.gif.online.items[0].source == download.url
+        st.visible = false
+        app_gif_online_tick(mut st, host, 600_000_000)
+        assert st.live.gif.hits.len() == 0 && st.live.http.active.len() == 0
+        assert HttpSimControl.cancelled_ids().len() == 1
+        st.visible = true
+        app_gif_online_tick(mut st, host, 700_000_000)
+        assert st.live.gif.online.query == "happy" && st.live.gif.online.due_ns > 0
+        ev.req_id = HttpSimControl.requests()[2].req_id
+        HttpSimControl.push_event(ev, true)
+        app_http_on_ready(mut st, mut vs, host, 800_000_000)
+        assert st.live.gif.hits.len() == 0
+    } }
+}

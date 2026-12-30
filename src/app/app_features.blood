@@ -376,6 +376,11 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
         base = std.num.min(base, d)
     }
     base = screenshots_wait_ms(st, base, now_ns)
+    if st.visible && st.mode is ViewMode.Gif {
+        let due = st.live.gif.online.due_ns
+        if due > 0 { base = if now_ns >= due { 1 } else { std.num.min(base, (due - now_ns + 999_999) / 1_000_000) } }
+        if st.platform.is_macos() && st.selected < st.live.gif.hits.len() { base = std.num.min(base, 40) }
+    }
     let tr_due = st.live.translator.due_ns
     if tr_due > 0 && st.visible && st.mode is ViewMode.Translate && st.live.translator.marked.len() == 0 {
         base = if now_ns >= tr_due { 1 } else { std.num.min(base, (tr_due - now_ns + 999_999) / 1_000_000) }

@@ -1,0 +1,61 @@
+namespace switchblade
+
+priv const GIF_TENOR_MEDIA: str = "https://media.tenor.com/"
+
+priv fn gif_tenor_url(term: str) -> str {
+    let text = std.text.replace(std.text.lower(term), "’", "")
+    let slug = std.bytes.Bytes.with_capacity(text.len())
+    let dash = false
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        if b == '\'' { continue }
+        if b < 128 && !std.text.is_ascii_alnum(b) {
+            dash = slug.len() > 0
+            continue
+        }
+        if dash { slug.push_byte('-'); dash = false }
+        slug.push_byte(b)
+    }
+    if slug.len() == 0 { return "" }
+    let url = "https://tenor.com/search/"
+    std.url.encode_component(mut url, bytes_into_str(slug))
+    url.push("-gifs")
+    url
+}
+
+priv fn gif_tenor_segment(s: str) -> bool {
+    if s.is_empty() || s.len() > 255 { return false }
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn gif_tenor_media(url: str) -> bool {
+    if !url.starts_with(GIF_TENOR_MEDIA) || !url.ends_with(".gif") { return false }
+    let path = url[GIF_TENOR_MEDIA.len()..(url.len() - 4)]
+    let parts = (try std.text.split_once(path, "/")).ok() ?? return false
+    gif_tenor_segment(parts.before) && gif_tenor_segment(parts.after)
+}
+
+priv fn gif_tenor_parse(html: str) -> Vec<GifItem> {
+    let items: Vec<GifItem> = []
+    let pos: u64 = 0
+    while items.len() < 12 {
+        let start = (try std.text.find_from(html, "<img ", pos)).ok() ?? break
+        let end = (try std.text.find_from(html, ">", start + 5)).ok() ?? break
+        pos = end + 1
+        let source = lp_html_attr(html, start + 5, end, "src") ?? continue
+        if !gif_tenor_media(source) { continue }
+        let duplicate = false
+        for item in items {
+            if item.source == source { duplicate = true; break }
+        }
+        if duplicate { continue }
+        let alt = lp_html_decode(lp_html_attr(html, start + 5, end, "alt") ?? "", 160)
+        let name = if alt.is_empty() { "Untitled GIF" } else { alt }
+        items.push(GifItem { path: "", name, tags: "", source, hay: "" })
+    }
+    items
+}

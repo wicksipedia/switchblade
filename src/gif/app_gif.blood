@@ -7,6 +7,7 @@ namespace switchblade
 priv const GIF_TAG_PREFIX: str = "gif:"
 
 pub struct GifState {
+    pub online: GifOnline = GifOnline {}
     pub items: Vec<GifItem> = []
     pub hits: Vec<u64> = []
     pub loaded: bool = false
@@ -28,6 +29,9 @@ pub struct GifState {
 }
 
 pub fn GifState.selected_item(g: GifState, selected: u64) -> Option<GifItem> {
+    if g.online.query.len() > 0 {
+        return if selected < g.online.items.len() { .Some(g.online.items[selected].clone()) } else { .None }
+    }
     if selected < g.hits.len() && g.hits[selected] < g.items.len() { .Some(g.items[g.hits[selected]].clone()) } else { .None }
 }
 
@@ -227,7 +231,42 @@ priv fn app_gif_proof(mut st: LauncherState, card: str) {
 
 priv const GIF_DEMO_POST: str = "{\"code\":200,\"tweet\":{\"media\":{\"all\":[{\"type\":\"gif\",\"url\":\"https://video.twimg.com/tweet_video/demo.mp4\"},{\"type\":\"video\",\"url\":\"https://video.twimg.com/ext_tw_video/demo2.mp4\"}]}}}"
 
+priv const GIF_TENOR_PREFIX: str = "tenor:"
+
+priv fn gif_online_term(query: str) -> str {
+    if query.starts_with(GIF_TENOR_PREFIX) { std.text.trim(query[GIF_TENOR_PREFIX.len()..]) } else { "" }
+}
+
+priv fn app_gif_online_changed(mut st: LauncherState) {
+    if !(st.mode is ViewMode.Gif) || st.live.gif.online.query.is_empty() { return () }
+    let count = st.live.gif.online.items.len()
+    st.live.gif.hits.clear()
+    for i: u64 in 0..count { st.live.gif.hits.push(i) }
+    if st.selected >= count {
+        st.selected = 0
+        st.scroll_y = 0.0
+    }
+    st.dirty = true
+}
+
 priv fn app_gif_rebuild(mut st: LauncherState) {
+    let term = gif_online_term(st.query)
+    gif_online_query(mut st.live.gif.online, term)
+    if st.query.starts_with(GIF_TENOR_PREFIX) && term.is_empty() {
+        st.live.gif.hits.clear()
+        st.live.gif.request = .None
+        return ()
+    }
+    if !term.is_empty() {
+        st.live.gif.request = .None
+        st.live.gif.resolved_query = ""
+        if !st.is_live() {
+            st.live.gif.online.items = gif_demo_library(st.live.gif.scenario)
+            st.live.gif.online.status = "Demo results"
+        }
+        app_gif_online_changed(mut st)
+        return ()
+    }
     let user_home = st_user_home(st)
     st.live.gif.user_home = user_home.clone()
     st.live.gif.request = gif_parse_request(st.query)
@@ -253,6 +292,8 @@ priv fn app_gif_tick(mut st: LauncherState) needs { std.sys.Fs } {
         app_gif_rebuild(mut st)
         st.dirty = true
     }
+    if st.visible && st.platform.is_macos() && st.selected < st.live.gif.hits.len() { st.dirty = true }
+    if st.query.starts_with(GIF_TENOR_PREFIX) { return () }
     if st.live.gif.resolved_query != st.query {
         st.live.gif.resolved_query = st.query.clone()
         let resolved = gif_request_for(st.query, user_home)
@@ -321,7 +362,7 @@ priv fn app_gif_imported(mut st: LauncherState, host: HostHandle, done_req: GifR
             st.selected = for i: u64 in 0..st.live.gif.hits.len() { if st.live.gif.items[st.live.gif.hits[i]].path == dest { break i } } else { 0 }
         } else {
             app_gif_rebuild(mut st)
-            if st.is_live() {
+            if st.is_live() && !st.query.starts_with(GIF_TENOR_PREFIX) {
                 st.live.gif.request = cur_req
                 st.live.gif.resolved_query = st.query.clone()
                 st.live.gif.hits = if st.live.gif.request is .Some { [] } else { gif_library_filter(st.live.gif.items, st.query) }
@@ -369,11 +410,16 @@ priv fn build_gif_actions(st: LauncherState) -> Vec<RowAction> {
         if !st.live.gif.job.busy() { out.push(act_make(RowActionKind.GifConvert, "Convert to GIF · ${req.source.label()}", "play.rectangle.on.rectangle", "↵")) }
     } else if GifState.selected_item(st.live.gif, st.selected) is .Some(it) {
         out.push(act_make(RowActionKind.CopyFile, "Copy GIF", "doc.on.doc", "↵"))
+        if !st.live.gif.online.query.is_empty() {
+            out.push(act_make(RowActionKind.CopyUrl, "Copy GIF Link", "link", "⌘↵"))
+            act_push_refresh(mut out, RowActionKind.GifRefresh, "Retry Search")
+            return out
+        }
         out.push(act_make(RowActionKind.CopyPath, "Copy Path", "link", "⌘⇧C"))
         if it.source.starts_with("https://") { out.push(act_make(RowActionKind.CopyUrl, "Copy Source Link", "link", "")) }
         out.push(act_make(RowActionKind.RevealInFinder, if st.platform.is_macos() { "Show in Finder" } else { "Show in Folder" }, "folder", "⌘↵"))
     }
-    act_push_refresh(mut out, RowActionKind.GifRefresh, "Reload Library")
+    act_push_refresh(mut out, RowActionKind.GifRefresh, if st.query.starts_with(GIF_TENOR_PREFIX) { "Retry Search" } else { "Reload Library" })
     out.push(act_make(RowActionKind.OpenInEditor, "Edit GIF Settings", "gearshape", ""))
     out
 }
@@ -381,7 +427,7 @@ priv fn build_gif_actions(st: LauncherState) -> Vec<RowAction> {
 priv fn gif_restore_selection(g: GifState, prev_sel: u64, prev_path: str) -> u64 {
     let n = g.hits.len()
     if n == 0 { return 0 }
-    if prev_path.len() > 0 {
+    if prev_path.len() > 0 && g.online.query.is_empty() {
         for i: u64 in 0..n {
             if g.items[g.hits[i]].path == prev_path { return i }
         }
@@ -394,6 +440,11 @@ priv fn app_gif_action(mut st: LauncherState, host: HostHandle, kind: RowActionK
     match kind {
         RowActionKind.GifConvert => return app_gif_convert(mut st, host, now_ns)
         RowActionKind.GifRefresh => {
+            if st.query.starts_with(GIF_TENOR_PREFIX) {
+                gif_online_query(mut st.live.gif.online, "")
+                app_gif_rebuild(mut st)
+                return ()
+            }
             let prev_path = if GifState.selected_item(st.live.gif, st.selected) is .Some(it) { it.path.clone() } else { "" }
             st.live.gif.loaded = false
             app_gif_on_enter(mut st)
@@ -433,7 +484,8 @@ priv fn app_gif_handle_key(mut st: LauncherState, mut vs: LauncherViewState, hos
     if mods.only_cmd() && key == 'r' {
         app_gif_action(mut st, host, RowActionKind.GifRefresh, now_ns)
     } else if key == KEY_RETURN && mods.only_cmd() {
-        app_gif_action(mut st, host, RowActionKind.RevealInFinder, now_ns)
+        let action = if st.live.gif.online.query.is_empty() { RowActionKind.RevealInFinder } else { RowActionKind.CopyUrl }
+        app_gif_action(mut st, host, action, now_ns)
     } else if key == KEY_RETURN {
         app_gif_action(mut st, host, RowActionKind.CopyFile, now_ns)
     } else {

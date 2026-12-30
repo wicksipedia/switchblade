@@ -451,3 +451,32 @@ test "GIF caption files keep literal percent signs and finished encodes report t
         assert !st.overlay.toast.contains("480px")
     }
 }
+
+test "Tab switches GIF search to Tenor and back without changing the library" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Gif, true)
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        st.visible = true
+        st.platform = Platform.MacOS
+        app_gif_on_enter(mut st)
+        app_set_query_plain(mut st, "celebrate")
+        app_gif_rebuild(mut st)
+        assert st.live.gif.hits.len() == 2 && st.live.gif.online.query.is_empty()
+        app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+        assert st.live.gif.online.query == "celebrate" && st.live.gif.hits.len() == 12
+        assert build_gif_actions(st)[1].kind is RowActionKind.CopyUrl
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_CMD, 200)
+        assert st.overlay.toast == "Copied source link"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
+        assert st.overlay.toast == "Copied ship it"
+        app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 400)
+        assert st.query == "celebrate" && st.live.gif.hits.len() == 2
+        assert st.live.gif.online.query.is_empty()
+        app_set_query_plain(mut st, "")
+        app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 500)
+        assert st.query == "tenor: " && st.live.gif.hits.len() == 0
+        assert gif_panel_empty_state(st.live.gif, st.query).headline == "Search Tenor"
+        assert gif_online_term("tenor sax").is_empty()
+    }
+}

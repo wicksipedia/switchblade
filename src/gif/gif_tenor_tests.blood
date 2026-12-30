@@ -1,0 +1,26 @@
+namespace switchblade
+
+test "Tenor search terms produce one encoded URL segment" {
+    assert gif_tenor_url(" Happy  DANCE! ") == "https://tenor.com/search/happy-dance-gifs"
+    assert gif_tenor_url("Don’t / can't?") == "https://tenor.com/search/dont-cant-gifs"
+    assert gif_tenor_url("🍕") == "https://tenor.com/search/%F0%9F%8D%95-gifs"
+    assert gif_tenor_url(" ? ") == ""
+}
+
+test "Tenor reads unique GIF previews and decodes captions" {
+    let img = "<img src=\"https://media.tenor.com/RdYowW9KtNMAAAAM/dancing-happy-dance.gif\" width=\"180\" height=\"192.27272727272728\" alt=\"a little girl wearing sunglasses and a blue dress is dancing on the floor .\" loading=\"lazy\">"
+    let results = gif_tenor_parse("$img$img<img alt='rock &amp; roll' src='https://media.tenor.com/a-b_c/2.gif'><img src='https://media.tenor.com/a/3.gif'><img src='broken'")
+    assert results.len() == 3 && results[0].path == ""
+    assert results[0].name == "a little girl wearing sunglasses and a blue dress is dancing on the floor ."
+    assert results[1].name == "rock & roll" && results[1].source == "https://media.tenor.com/a-b_c/2.gif"
+    assert results[2].name == "Untitled GIF"
+}
+
+test "Tenor accepts only direct GIF paths on the media host" {
+    for url in ["http://media.tenor.com/a/b.gif", "https://media.tenor.com.example.com/a/b.gif", "https://media.tenor.com@other.com/a/b.gif", "https://media.tenor.com/a/b.webp", "https://media.tenor.com/a/b?x=.gif", "https://media.tenor.com/../a.gif", "https://media.tenor.com/a/%2f.gif", "https://media.tenor.com/a/b/c.gif", "https://media.tenor.com/a/.gif"] {
+        assert !gif_tenor_media(url)
+    }
+    let html = ""
+    for i: u64 in 0..20 { html.push("<img src='https://media.tenor.com/a/$i.gif'>") }
+    assert gif_tenor_parse(html).len() == 12
+}

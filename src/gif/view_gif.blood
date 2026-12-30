@@ -1,6 +1,5 @@
-/// GIF mode: a 4-column grid of library GIFs (first-frame thumbnails where the host draws them, a
-/// play glyph otherwise), or a convert card when the query names a video. The footer carries the
-/// running conversion's progress.
+/// GIF mode shows local or online results in four columns. On macOS the selected GIF plays
+/// in place. A video query opens the conversion card and shows progress in the footer.
 namespace switchblade
 
 priv const GIF_COLS: u64 = 4
@@ -27,7 +26,17 @@ priv fn hit_test_gif_tile(px: f32, py: f32, scroll_y: f32, count: u64) -> Option
     if col < GIF_COLS && lx < GIF_TILE_W && idx < count { .Some(idx) } else { .None }
 }
 
+priv fn gif_panel_empty_state(g: GifState, query: str) -> EmptyState {
+    if query.starts_with(GIF_TENOR_PREFIX) && g.online.query.is_empty() {
+        return EmptyState { symbol: "globe", headline: "Search Tenor", message: "Type a phrase to search online. Press Tab to return to your library." }
+    }
+    gif_empty_state(g)
+}
+
 priv fn gif_empty_state(g: GifState) -> EmptyState {
+    if !g.online.query.is_empty() {
+        return EmptyState { symbol: "magnifyingglass", headline: "Tenor", message: g.online.status.clone() }
+    }
     if g.request is .Some(req) {
         if g.job.stage is GifStage.Failed && gif_request_matches(req, g.job.req, g.user_home) {
             return EmptyState { symbol: "exclamationmark.triangle", headline: "Couldn’t make the GIF", message: g.job.error.clone(), hint_label: "Convert", hint_keys: "↵" }
@@ -56,18 +65,18 @@ priv fn gif_emit_tile(mut vs: LauncherViewState, glass: GlassConfig, it: GifItem
     }
     let thumb = tile.inset(6.0).with_h(GIF_TILE_H - 12.0 - GIF_LABEL_H)
     view_fill(mut vs, thumb, clip, RADIUS_INNER - 4.0, view_glass_themed(vs.th, GlassTone.Control))
-    view_emit_icon(mut vs, thumb, clip, it.path, ICON_GIF_THUMB, 0, RADIUS_INNER - 4.0, IconTint.Role { ink: Ink.Faint, state: State.Rest })
+    view_emit_icon(mut vs, thumb, clip, it.path, if selected && std.os.macos() { ICON_GIF_PLAYING } else { ICON_GIF_THUMB }, 0, RADIUS_INNER - 4.0, IconTint.Role { ink: Ink.Faint, state: State.Rest })
     let label = ui.Rect { x: tile.x + 10.0, y: thumb.y + thumb.h + 5.0, w: tile.w - 20.0, h: 18.0 }
-    view_text(mut vs, label, clip, it.name, size: TYPE_UI, align: 1, ink: if selected { Ink.Title } else { Ink.Text }, state: if selected { State.Selected } else { State.Rest })
+    view_text(mut vs, label, slab_clip_intersect(label, clip), it.name, size: TYPE_UI, align: 1, ink: if selected { Ink.Title } else { Ink.Text }, state: if selected { State.Selected } else { State.Rest })
 }
 
 priv fn render_gif_view(mut vs: LauncherViewState, st: LauncherState, sy: f32, options: FrameOptions, clip: ui.Rect) needs { TextMeasure } {
     let g = st.live.gif
     let cnt = g.hits.len()
     let open = st.overlay.actions.open
-    view_emit_counted_header(mut vs, st.query, st.input.query_w, "Search GIFs or paste a link…", cnt, SearchInputOptions { sel_all: options.query_sel_all, hide_caret: open }, clip)
+    view_emit_counted_header(mut vs, st.query, st.input.query_w, "Search your library or paste a link…", cnt, SearchInputOptions { sel_all: options.query_sel_all, hide_caret: open }, clip)
     if cnt == 0 {
-        view_emit_empty_state(mut vs, gif_empty_state(g), clip)
+        view_emit_empty_state(mut vs, gif_panel_empty_state(g, st.query), clip)
     } else {
         let cell_w = GIF_TILE_W + GIF_GAP
         let lv = gif_grid_viewport(cnt)
@@ -77,7 +86,8 @@ priv fn render_gif_view(mut vs: LauncherViewState, st: LauncherState, sy: f32, o
                 let idx = row * GIF_COLS + col
                 if idx >= cnt { break () }
                 let tile = ui.Rect { x: EMOJI_GRID_X + col.to_f32() * cell_w, y: lv.row_y(sy, row), w: GIF_TILE_W, h: GIF_TILE_H }
-                gif_emit_tile(mut vs, st.panel.glass, g.items[g.hits[idx]], tile, idx, idx == st.selected, open, grid_clip)
+                let item = if g.online.query.is_empty() { g.items[g.hits[idx]] } else { g.online.items[idx] }
+                gif_emit_tile(mut vs, st.panel.glass, item, tile, idx, idx == st.selected, open, grid_clip)
             }
         }
         view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(ViewMode.Gif), sy, vs.sb_alpha, clip)
@@ -86,10 +96,14 @@ priv fn render_gif_view(mut vs: LauncherViewState, st: LauncherState, sy: f32, o
     if g.request is .Some {
         if !g.job.busy() { hints.push(FooterHint { label: "Convert", keys: ["↵"], primary: true }) }
     } else if st.selected < cnt {
+        if !g.online.query.is_empty() { hints.push(FooterHint { label: "Copy Link", keys: ["⌘", "↵"] }) }
         hints.push(FooterHint { label: "Copy GIF", keys: ["↵"], primary: true })
     }
+    if g.request is .None { hints.push(FooterHint { label: if st.query.starts_with(GIF_TENOR_PREFIX) { "Library" } else { "Search Tenor" }, keys: ["⇥"] }) }
     hints.push(footer_actions_hint())
-    let left = if g.job.busy() {
+    let left = if st.query.starts_with(GIF_TENOR_PREFIX) {
+        FooterLeft { symbol: "globe", label: "Tenor" }
+    } else if g.job.busy() {
         FooterLeft { symbol: "timer", label: g.job.status() }
     } else if g.job.stage is GifStage.Failed && g.request is .None {
         FooterLeft { symbol: "exclamationmark.triangle", label: "Couldn’t make the GIF: ${g.job.error}" }
@@ -106,7 +120,7 @@ priv fn ui_emit_gif_tiles(st: LauncherState, crisp_vp: ui.Rect, hover_row: Optio
     let g = st.live.gif
     let total = g.hits.len()
     if total == 0 {
-        let es = gif_empty_state(g)
+        let es = gif_panel_empty_state(g, st.query)
         els.push(UiElement { ref_id: "empty:gif", role: UiRole.EmptyState, label: es.headline, subtitle: es.message, rect: crisp_vp })
         return ()
     }
@@ -114,7 +128,7 @@ priv fn ui_emit_gif_tiles(st: LauncherState, crisp_vp: ui.Rect, hover_row: Optio
     let start = lv.first_row(st.scroll_y) * GIF_COLS
     let end = std.num.min(total, lv.end_row(st.scroll_y) * GIF_COLS)
     for idx: u64 in start..end {
-        let it = g.items[g.hits[idx]]
+        let it = if g.online.query.is_empty() { g.items[g.hits[idx]] } else { g.online.items[idx] }
         let rect = ui.Rect.new(EMOJI_GRID_X + (idx % GIF_COLS).to_f32() * (GIF_TILE_W + GIF_GAP), lv.row_y(st.scroll_y, idx / GIF_COLS), GIF_TILE_W, GIF_TILE_H)
         els.push(UiElement.list_row(idx, it.name.clone(), rect, crisp_vp, idx == st.selected, hover_row, ref_id: "gif:$idx", role: UiRole.Tile, subtitle: it.tags.clone(), value: gif_file_leaf(it.path)))
     }

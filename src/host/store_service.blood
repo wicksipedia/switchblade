@@ -28,6 +28,7 @@ pub service Store {
     /// Read a private regular file up to 16 MiB, distinguishing missing files from read/UTF-8/size errors.
     fn read_private_checked(path: str) -> ConfigRead
     fn write_private(path: str, text: str) -> bool
+    fn write_private_bytes(path: str, data: [u8]) -> bool
     fn unlink(path: str)
 }
 
@@ -63,6 +64,12 @@ pub layer Store.Live: Store needs { std.sys.Fs, switchblade_host.DesktopHost } {
         switchblade_host.DesktopHost.write_private_file(pb.view_of(), db.view_of()) != 0
     }
 
+    fn write_private_bytes(path: str, data: [u8]) -> bool {
+        if path.len() == 0 { return false }
+        let pb = std.bytes.of_str(path)
+        switchblade_host.DesktopHost.write_private_file(pb.view_of(), data) != 0
+    }
+
     fn unlink(path: str) {
         if path.len() > 0 {
             let pb = std.bytes.of_str(path)
@@ -93,6 +100,12 @@ pub layer Store.None: Store {
     fn write_private(path: str, text: str) -> bool {
         let _ = path
         let _ = text
+        true
+    }
+
+    fn write_private_bytes(path: str, data: [u8]) -> bool {
+        let _ = path
+        let _ = data
         true
     }
 
