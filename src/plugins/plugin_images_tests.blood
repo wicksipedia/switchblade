@@ -75,3 +75,39 @@ test "a grid resolves only its own images and exposes the selected Command Retur
         assert !app_animating_image(st)
     }
 }
+
+priv fn plugin_copy_then_close(mut st: LauncherState, clip: plugin.Clip) needs { AppServices, std.sys.Clock } {
+    st.visible = true
+    let outcome = plugin.host.TurnOutcome {
+        dirty: false, pending_events: [],
+        effects: [.ClipWrite { clip: clip.clone(), ttl_ms: 0 }, .Toast { message: "Copied" }, .ClosePanel],
+    }
+    app_plugin_apply_outcome(mut st, HostHandle { raw: 0 }, outcome, 100, 0)
+}
+
+test "failed plugin writes keep the panel and error visible despite a later toast and close" {
+    provide { std.sys.Host, AppTest } { provide { Clipboard.None } {
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.platform = Platform.MacOS
+        st.live.plugin.images = [(7, "/fixture/owned.gif")]
+        for clip in [plugin.Clip { image: 7 }, plugin.Clip { image: 9 }, plugin.Clip { text: "link" }, plugin.Clip { text: "label", html: "<b>label</b>" }] {
+            plugin_copy_then_close(mut st, clip)
+            assert st.visible && st.overlay.toast.contains("Couldn’t copy")
+        }
+    } }
+}
+
+test "only macOS accepts an animated image write and a successful copy can close the panel" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.live.plugin.images = [(7, "/fixture/owned.gif")]
+        for platform in [Platform.Windows, Platform.Linux] {
+            st.platform = platform
+            plugin_copy_then_close(mut st, plugin.Clip { image: 7 })
+            assert st.visible && st.overlay.toast.contains("macOS")
+        }
+        st.platform = Platform.MacOS
+        plugin_copy_then_close(mut st, plugin.Clip { image: 7 })
+        assert !st.visible
+    }
+}

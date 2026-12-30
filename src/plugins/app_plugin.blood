@@ -347,6 +347,7 @@ priv fn app_plugin_apply_outcome(
     depth: u32,
 ) needs { AppServices, std.sys.Clock } {
     let follow_ups: Vec<plugin.Event> = []
+    let copy_error = ""
     for eff in outcome.effects {
         match eff {
             .HttpSend(h) => {
@@ -387,16 +388,18 @@ priv fn app_plugin_apply_outcome(
                 let _ = ttl_ms
                 if clip.image != 0 {
                     let path = plugin_image_path(st.live.plugin, clip.image)
-                    if clip.concealed || path.is_empty() || !host_write_clipboard_image(host, path) {
-                        app_plugin_toast(mut st, host, "Couldn’t copy image", now_ns)
+                    if !st.platform.is_macos() {
+                        copy_error = "Copying animated GIFs requires macOS"
+                    } else if clip.concealed || path.is_empty() || !host_write_clipboard_image(host, path) {
+                        copy_error = "Couldn’t copy image"
                     } else {
                         app_plugin_toast(mut st, host, "Copied image", now_ns)
                     }
                 } else if clip.html.len() > 0 && !clip.concealed {
-                    let _ = Clipboard.write_rich(host, clip.text, "", clip.html)
+                    if !Clipboard.write_rich(host, clip.text, "", clip.html) { copy_error = "Couldn’t copy text" }
                 } else {
                     let kind = if clip.concealed { ClipboardWriteKind.ConcealedSecret } else { ClipboardWriteKind.Standard }
-                    let _ = Clipboard.write_text(host, clip.text, kind)
+                    if !Clipboard.write_text(host, clip.text, kind) { copy_error = "Couldn’t copy text" }
                 }
             }
             .ClipPaste { req_id, clip, hide } => {
@@ -413,16 +416,17 @@ priv fn app_plugin_apply_outcome(
                 }
                 follow_ups.push(.PasteDone { id: req_id, result: .Ok(()) })
             }
-            .Toast { message } => app_plugin_toast(mut st, host, message, now_ns)
+            .Toast { message } => if copy_error.is_empty() { app_plugin_toast(mut st, host, message, now_ns) }
             .OpenUrl { url } => { let _ = Extensions.open_url(url) }
             .ClosePanel => {
-                if st.visible { app_hide(mut st, host) }
+                if copy_error.is_empty() && st.visible { app_hide(mut st, host) }
             }
             .StoreDirty => app_plugin_persist_store(mut st, false)
             .SecretsDirty => app_plugin_persist_store(mut st, true)
             .YieldRequested => st.live.plugin.yield_pending = true
         }
     }
+    if !copy_error.is_empty() { app_plugin_toast(mut st, host, copy_error, now_ns) }
     for ev in outcome.pending_events {
         follow_ups.push(ev.clone())
     }

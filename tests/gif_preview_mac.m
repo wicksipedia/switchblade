@@ -1,3 +1,7 @@
+// Run this test from the repository root.
+//   xcrun clang -std=c23 -fobjc-arc -Wall -Wextra -Werror -Ilibs/ui/mac \
+//     -framework Cocoa -framework ImageIO tests/gif_preview_mac.m \
+//     -o /tmp/gif_preview_mac && /tmp/gif_preview_mac
 #import "../libs/switchblade_host/mac/thumb_mac.m"
 #include <assert.h>
 
