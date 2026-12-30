@@ -656,6 +656,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
 /// Release application resources; a schema reset retains the native panel and control socket.
 pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewState, close_host: bool) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc } {
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
+    plugin_clear_images(mut st.live.plugin)
     app_dev_session_flush(mut st, vs, host)
     app_watch_stop(mut st, host)
     if close_host && st.rt.ctl_started { host_ctl_stop(host) }

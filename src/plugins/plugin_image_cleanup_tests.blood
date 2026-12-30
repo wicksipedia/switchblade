@@ -1,0 +1,64 @@
+namespace switchblade
+
+test "only the default live launcher sweeps abandoned image downloads" {
+    provide { std.sys.Host, switchblade_host.DesktopHost, Store.Live } {
+        let tmp = "${std.sys.temp_dir()}/sb-image-startup-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let home = resolve_store_home("/Users/demo", tmp)
+        let root = host_cache_dir(home, "plugin-images")
+        let orphan = "$root/uninstalled/image-23-1.gif"
+        let other = "$root/uninstalled/image-favourite.gif"
+        let outside = "$tmp/elsewhere/image-45-3.gif"
+        assert Store.write_private(orphan, "orphan")
+        assert Store.write_private(other, "unrelated")
+        assert Store.write_private(outside, "outside")
+        if !std.os.windows() { std.sys.Fs.symlink("$tmp/elsewhere", "$root/linked")? }
+        plugin_remove_stale_images(home, "")
+        plugin_remove_stale_images(home, "$tmp/secondary.sock")
+        assert std.sys.Fs.exists(orphan)?
+        plugin_remove_stale_images(home, ctl_default_socket_for_home(home))
+        assert !std.sys.Fs.exists(orphan)?
+        assert std.sys.Fs.exists(other)?
+        assert std.sys.Fs.exists(outside)?
+    }
+}
+
+test "extension removal clears only its own images and preserves plugin data unless purged" {
+    provide { std.sys.Host, std.os.Libc, AppTest } { provide { switchblade_host.DesktopHost, Store.Live } {
+        let tmp = "${std.sys.temp_dir()}/sb-image-remove-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let home = resolve_store_home("/Users/demo", tmp)
+        let root = host_cache_dir(home, "plugin-images")
+        let image = "$root/example/image-4-2.gif"
+        let active = "$root/active/image-4-2.gif"
+        let kv = plugin_kv_path(home, "example")
+        assert Store.write_private(kv, "retained")
+        assert Store.write_private(active, "other plugin")
+        for purge in [false, true] {
+            std.sys.Fs.make_dir_all("${host_extensions_dir(home)}/example")?
+            assert Store.write_private(image, "download")
+            let args: Vec<str> = ["ext", "remove", "example"]
+            if purge { args.push("--purge") }
+            assert ext_cli_remove(args, home) == 0
+            assert !std.sys.Fs.exists(image)?
+            assert std.sys.Fs.exists(active)?
+            assert std.sys.Fs.exists(kv)? == !purge
+        }
+    } }
+}
+
+test "launcher shutdown removes the active plugin's downloaded GIFs" {
+    provide { std.sys.Host, std.os.Libc, AppTest } { provide { ui.WindowHost, switchblade_host.DesktopHost, Store.Live } {
+        let tmp = "${std.sys.temp_dir()}/sb-image-shutdown-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.home = resolve_store_home("/Users/demo", tmp)
+        st.live.plugin = PluginState { slug: "example", instance_id: 4 }
+        let _ = plugin_image_response(mut st.live.plugin, st.home, 1, plugin_test_gif())
+        let path = plugin_image_path(st.live.plugin, 1)
+        assert std.sys.Fs.exists(path)?
+        app_shutdown(HostHandle { raw: 0 }, mut st, LauncherViewState.new(), false)
+        assert !std.sys.Fs.exists(path)?
+        assert st.live.plugin.images.len() == 0
+    } }
+}

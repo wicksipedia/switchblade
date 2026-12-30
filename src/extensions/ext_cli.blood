@@ -569,6 +569,7 @@ priv fn ext_cli_remove(sub_args: Vec<str>, home: str) -> u8 needs { AppServices,
         let _ = std.os.eprint("error: failed to remove '$dest'\n") ?? ()
         return 1
     }
+    plugin_remove_cached_images(home, slug)
     if purge {
         let kv_path = plugin_kv_path(home, slug)
         let secrets_path = plugin_secrets_path(home, slug)

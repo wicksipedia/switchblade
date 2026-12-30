@@ -18,6 +18,39 @@ priv fn plugin_clear_images(mut ps: PluginState) needs { Store } {
     ps.images.clear()
 }
 
+priv fn plugin_image_directory(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let meta = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    meta.kind is std.sys.FileKind.Dir
+}
+
+priv fn plugin_remove_cached_images(home: str, slug: str) needs { Store, std.sys.Fs } {
+    let root = host_cache_dir(home, "plugin-images")
+    if !ext_slug_valid(slug) || !plugin_image_directory(root) { return () }
+    let dir = "$root/$slug"
+    if !plugin_image_directory(dir) { return () }
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? return ()
+    for entry in entries {
+        if !(entry.kind is std.sys.FileKind.File) { continue }
+        let name = entry.name
+        if !name.starts_with("image-") || !name.ends_with(".gif") { continue }
+        let ids = (try std.text.split_once(name[6..(name.len() - 4)], "-")).ok() ?? continue
+        let instance = std.num.parse_u64(ids.before) ?? continue
+        let request = std.num.parse_u64(ids.after) ?? continue
+        if name == "image-$instance-$request.gif" { Store.unlink("$dir/$name") }
+    }
+}
+
+priv fn plugin_remove_stale_images(home: str, socket: str) needs { Store, std.sys.Fs } {
+    if socket.is_empty() || socket != ctl_default_socket_for_home(home) { return () }
+    let root = host_cache_dir(home, "plugin-images")
+    if !plugin_image_directory(root) { return () }
+    let entries = (try std.sys.Fs.list(root)).ok() ?? return ()
+    for entry in entries {
+        if entry.kind is std.sys.FileKind.Dir { plugin_remove_cached_images(home, entry.name) }
+    }
+}
+
 priv fn plugin_gif_valid(data: [u8]) -> bool {
     if data.len() < 26 || data.len() > PLUGIN_HTTP_MAX_BYTES { return false }
     let width = gif_header_width(data)
@@ -65,12 +98,6 @@ priv fn plugin_image_response(mut ps: PluginState, home: str, raw: u64, ev: Http
         return .HttpDone { id, result: .Err(plugin.Error { kind: .Io, detail: "Image cache unavailable" }) }
     }
     let dir = host_cache_dir(home, "plugin-images/${ps.slug}")
-    if ps.images.len() == 0 {
-        let (files, _) = gif_list_gif_names(dir)
-        for file in files {
-            if file.starts_with("image-") { Store.unlink("$dir/$file") }
-        }
-    }
     let path = "$dir/image-${ps.instance_id}-$raw.gif"
     if !Store.write_private_bytes(path, ev.body.view_of()) {
         return .HttpDone { id, result: .Err(plugin.Error { kind: .Io, detail: "Couldn’t cache image" }) }
