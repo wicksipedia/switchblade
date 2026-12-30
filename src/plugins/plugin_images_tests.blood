@@ -111,3 +111,21 @@ test "only macOS accepts an animated image write and a successful copy can close
         assert !st.visible
     }
 }
+
+test "image tiles are square and hit testing follows the scrolled grid" {
+    let ps = PluginState {}
+    let items: Vec<plugin.GridItem> = []
+    for i in 0..12 { items.push(plugin.GridItem { id: "$i", icon: "image:$i" }) }
+    ps.view = .Grid(plugin.GridView { columns: 4, items })
+    plugin_rebuild_flat(mut ps, "")
+    let vp = plugin_list_viewport(ps)
+    let width = (PANEL_W - 2.0 * SPINE_X - 3.0 * PLUGIN_GRID_GAP) / 4.0
+    assert vp.row_h == width + PLUGIN_GRID_GAP
+    assert hit_test_plugin_row(ps, 0.0, SPINE_X + 10.0, PLUGIN_LIST_TOP + width - 5.0) == .Some(0u64)
+    let scroll = vp.reveal(0.0, 2)
+    assert scroll > 0.0
+    assert hit_test_plugin_row(ps, scroll, SPINE_X + 10.0, vp.row_y(scroll, 2) + 20.0) == .Some(8u64)
+    ps.view = .Grid(plugin.GridView { items: [plugin.GridItem { id: "a", icon: "star" }] })
+    plugin_rebuild_flat(mut ps, "")
+    assert plugin_list_viewport(ps).row_h == PLUGIN_GRID_ROW_H
+}
