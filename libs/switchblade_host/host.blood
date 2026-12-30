@@ -12,6 +12,7 @@ pub const THUMB_CARD: u64 = 3u64
 pub const THUMB_PREVIEW: u64 = 4u64
 /// Snapshot-scoped contact thumbnail; never a file path or URL.
 pub const THUMB_CONTACT: u64 = 5
+pub const THUMB_GIF: u64 = 6
 
 /// `DesktopHost.app_lifecycle` operation codes: Quit, Force Quit, Restart, Hide, and Unhide.
 pub const APP_OP_QUIT: u64 = 1u64

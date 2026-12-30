@@ -32,7 +32,18 @@ typedef struct {
     uint64_t path_hash;
 } FailedThumb;
 
+typedef struct {
+    uint64_t key, path_hash, generation;
+    CGImageSourceRef source;
+    size_t frame;
+    double due, delay;
+    uint8_t *pixels;
+    uint32_t slot;
+    bool pending;
+} GifPreview;
+
 struct SwitchbladeThumbCache {
+    GifPreview gif;
     uint64_t         host;
     bool             headless;
     bool             no_network;

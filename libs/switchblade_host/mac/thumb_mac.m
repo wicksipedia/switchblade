@@ -300,28 +300,8 @@ static uint8_t *raster_favicon_straight_rgba(NSData *data, uint16_t pw, uint16_t
     return rgba;
 }
 
-static uint8_t *decode_thumb_straight_rgba(
-    uint64_t kind,
-    const uint8_t *bytes,
-    size_t len,
-    uint16_t req_pw,
-    uint16_t req_ph,
-    uint16_t rad_milli,
-    float scale,
-    uint16_t *out_w,
-    uint16_t *out_h
-) {
-    CGImageSourceRef src;
-    if (kind == SWITCHBLADE_THUMB_CONTACT) {
-        src = contact_thumb_source(bytes, len);
-    } else {
-        CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, bytes, (CFIndex)len, false);
-        if (!url) return NULL;
-        src = CGImageSourceCreateWithURL(url, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageSourceShouldCache: @NO });
-        CFRelease(url);
-    }
-    if (!src) return NULL;
-
+static uint8_t *raster_thumb(CGImageSourceRef src, size_t frame, uint64_t kind, uint16_t req_pw,
+    uint16_t req_ph, uint16_t rad_milli, float scale, uint16_t *out_w, uint16_t *out_h) {
     NSInteger max_px = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1536 : ((kind == SWITCHBLADE_THUMB_CARD) ? 512 : 128);
     NSDictionary *opts = @{
         (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
@@ -330,13 +310,7 @@ static uint8_t *decode_thumb_straight_rgba(
         (__bridge NSString *)kCGImageSourceShouldCache: @NO,
         (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @NO,
     };
-    size_t frame = 0;
-    CFStringRef type = CGImageSourceGetType(src);
-    if (kind == SWITCHBLADE_THUMB_CARD && req_pw <= 32 * scale && type && CFEqual(type, CFSTR("com.apple.icns"))) {
-        frame = select_icon_frame(src, req_pw <= 16 * scale ? 32 : 64);
-    }
     CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, frame, (__bridge CFDictionaryRef)opts);
-    CFRelease(src);
     if (!cg) return NULL;
 
     size_t sw = CGImageGetWidth(cg);
@@ -416,6 +390,31 @@ static uint8_t *decode_thumb_straight_rgba(
     *out_w = pw;
     *out_h = ph;
     return rgba;
+}
+
+#include "gif_preview.h"
+
+static uint8_t *decode_thumb_straight_rgba(uint64_t kind, const uint8_t *bytes, size_t len,
+    uint16_t req_pw, uint16_t req_ph, uint16_t rad_milli, float scale, uint16_t *out_w, uint16_t *out_h) {
+    CGImageSourceRef src;
+    if (kind == SWITCHBLADE_THUMB_CONTACT) {
+        src = contact_thumb_source(bytes, len);
+    } else {
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, bytes, (CFIndex)len, false);
+        if (!url) return NULL;
+        src = CGImageSourceCreateWithURL(url, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageSourceShouldCache: @NO });
+        CFRelease(url);
+    }
+    if (!src) return NULL;
+
+    size_t frame = 0;
+    CFStringRef type = CGImageSourceGetType(src);
+    if (kind == SWITCHBLADE_THUMB_CARD && req_pw <= 32 * scale && type && CFEqual(type, CFSTR("com.apple.icns"))) {
+        frame = select_icon_frame(src, req_pw <= 16 * scale ? 32 : 64);
+    }
+    uint8_t *pixels = raster_thumb(src, frame, kind, req_pw, req_ph, rad_milli, scale, out_w, out_h);
+    CFRelease(src);
+    return pixels;
 }
 
 static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint16_t w, uint16_t h, uint8_t *rgba) {
@@ -522,6 +521,8 @@ uint64_t switchblade_thumbs_resolve(
     if (!tc || tc->host == 0 || !spec || spec_len == 0 || spec_len > 2048) return 0;
     // sync_frame drains uploads before resolving any icons. Draining here
     // could recycle a slot already referenced by an earlier icon this frame.
+    bool playing = kind == SWITCHBLADE_THUMB_GIF;
+    if (playing) kind = SWITCHBLADE_THUMB_CARD;
     uint64_t token = 0;
     float sc = scale >= 1.0f ? scale : 2.0f;
     float w_pt = (float)w_pt_milli / 16.0f;
@@ -557,6 +558,10 @@ uint64_t switchblade_thumbs_resolve(
         return 0;
     }
 
+    if (playing) {
+        uint64_t frame = gif_preview(tc, spec, spec_len, pw, ph, rad_key, sc);
+        if (frame) return frame;
+    }
     uint64_t key = token ? CONTACT_KEY | token : thumb_cache_key(kind, pw, ph, rad_key, spec, (size_t)spec_len);
     for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
         if (tc->slots[i].used && tc->slots[i].key == key) {
@@ -708,6 +713,9 @@ uint64_t switchblade_thumbs_resolve(
 uint64_t switchblade_thumbs_evict(SwitchbladeThumbCache *tc, const uint8_t *path, uint64_t path_len) {
     if (!tc) return 0;
     uint64_t evicted = 0;
+    pthread_mutex_lock(&tc->mu);
+    if (!path || !path_len || tc->gif.path_hash == g2_fnv1a64_nonzero(path, path_len)) clear_gif_preview(&tc->gif);
+    pthread_mutex_unlock(&tc->mu);
     if (!path || path_len == 0) {
         for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
             if (tc->slots[i].used) {
